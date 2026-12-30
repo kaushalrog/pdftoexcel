@@ -1,4 +1,4 @@
-"""CLI Entrypoint for the Electoral Roll PDF-to-Excel Extraction Pipeline."""
+"""CLI Entrypoint for Electoral Roll PDF-to-Excel Extraction & Batch Processing."""
 
 import argparse
 import sys
@@ -8,61 +8,27 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 from rich.table import Table
 
-from src.config import DEFAULT_CONSTITUENCY, DEFAULT_PART_NO, OUTPUT_DIR
+from src.config import LABELS_CONFIG_PATH, OUTPUT_DIR
 from src.models import ProgressUpdate
 from src.pipeline import ElectoralRollPipeline
 
 console = Console()
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Extract structured elector records from Indian Form 20 Electoral Roll PDFs."
-    )
-    parser.add_argument("pdf_path", type=str, help="Path to input Electoral Roll PDF file")
-    parser.add_argument(
-        "-o", "--output-dir",
-        type=str,
-        default=str(OUTPUT_DIR),
-        help="Directory to save output Excel files (default: ./output)"
-    )
-    parser.add_argument(
-        "--constituency",
-        type=str,
-        default=DEFAULT_CONSTITUENCY,
-        help=f"Assembly Constituency name (default: {DEFAULT_CONSTITUENCY})"
-    )
-    parser.add_argument(
-        "--part-no",
-        type=str,
-        default=DEFAULT_PART_NO,
-        help=f"Part Number (default: {DEFAULT_PART_NO})"
-    )
-    parser.add_argument(
-        "--tier3-gemini-key",
-        type=str,
-        default=None,
-        help="Optional Gemini Vision API key for Tier 3 escalation"
-    )
-
-    args = parser.parse_args()
-
-    pdf_file = Path(args.pdf_path)
-    if not pdf_file.exists():
-        console.print(f"[bold red]Error: PDF file does not exist: {pdf_file}[/bold red]")
-        sys.exit(1)
-
-    console.print(Panel.fit(
-        f"[bold blue]Electoral Roll PDF-to-Excel Extractor[/bold blue]\n"
-        f"[cyan]Input PDF:[/cyan] {pdf_file.resolve()}\n"
-        f"[cyan]Output Directory:[/cyan] {Path(args.output_dir).resolve()}\n"
-        f"[cyan]Constituency:[/cyan] {args.constituency} | [cyan]Part:[/cyan] {args.part_no}",
-        border_style="blue"
-    ))
-
-    pipeline = ElectoralRollPipeline(
-        constituency=args.constituency,
-        part_no=args.part_no
+def process_single_pdf(
+    pipeline: ElectoralRollPipeline,
+    pdf_file: Path,
+    out_dir: Path,
+    save_debug: bool = False,
+    debug_dir: Path = Path("debug_images"),
+) -> dict:
+    console.print(
+        Panel.fit(
+            f"[bold blue]Electoral Roll PDF-to-Excel Extractor[/bold blue]\n"
+            f"[cyan]Input PDF:[/cyan] {pdf_file.resolve()}\n"
+            f"[cyan]Output Workbook:[/cyan] {(out_dir / (pdf_file.stem + '.xlsx')).resolve()}",
+            border_style="blue",
+        )
     )
 
     with Progress(
@@ -71,67 +37,118 @@ def main():
         BarColumn(),
         TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
         TimeRemainingColumn(),
-        console=console
+        console=console,
     ) as progress:
-        task = progress.add_task("[yellow]Initializing extraction...", total=100)
+        task = progress.add_task("[yellow]Starting...", total=100)
 
         def progress_cb(update: ProgressUpdate):
             progress.update(
                 task,
                 completed=update.percentage,
-                description=f"[yellow]{update.stage}[/yellow]: {update.message}"
+                description=f"[yellow]{update.stage}[/yellow]: {update.message}",
             )
 
-        try:
-            result = pipeline.run(
-                pdf_path=pdf_file,
-                output_dir=args.output_dir,
-                progress_callback=progress_cb
-            )
-        except Exception as e:
-            console.print(f"[bold red]Pipeline failed with error:[/bold red] {e}")
-            import traceback
-            traceback.print_exc()
-            sys.exit(1)
+        res = pipeline.run(
+            pdf_path=pdf_file,
+            output_dir=out_dir,
+            debug_dir=debug_dir / pdf_file.stem if save_debug else None,
+            save_debug_images=save_debug,
+            progress_callback=progress_cb,
+        )
 
-    # Print summary results table
-    report = result["validation_report"]
-    table = Table(title="Validation & Closure Report (Page 1/45 Ground Truth Anchor)", border_style="cyan")
-    table.add_column("Metric", style="bold")
+    rep = res["validation_report"]
+    status_color = "green" if rep.verification_status == "VERIFIED" else "red"
+    console.print(
+        f"\n[bold {status_color}]Workbook Status: {rep.verification_status}[/bold {status_color}] "
+        f"| Cards={res['total_cards_detected']} | Rows={res['valid_records_count']} "
+        f"| Review={res['flagged_count']} | Deleted={res['deleted_count']}"
+    )
+    if rep.pages_involved:
+        console.print(f"[bold red]Pages Involved in Issues:[/bold red] {rep.pages_involved}")
+
+    table = Table(title=f"Reconciliation Summary — {pdf_file.name}", border_style="cyan")
+    table.add_column("Check / Metric", style="bold")
     table.add_column("Expected", justify="center")
     table.add_column("Extracted", justify="center")
-    table.add_column("Match?", justify="center")
+    table.add_column("Status", justify="center")
 
-    gt = report.expected_totals
-    ext = report.extracted_totals
+    sc = rep.summary_counts
+    ext = rep.extracted_totals
+    for label, exp_v, ext_v, match_key in [
+        ("Mother Roll Total", sc.mother_total if sc else None, ext.get("mother_total", 0), "mother_total"),
+        ("Additions Total", sc.additions_total if sc else None, ext.get("additions", 0), "additions"),
+        ("Deletions Total", sc.deletions_total if sc else None, ext.get("deletions", 0), "deletions"),
+        ("Net Male", sc.net_male if sc else None, ext.get("net_male", 0), "net_male"),
+        ("Net Female", sc.net_female if sc else None, ext.get("net_female", 0), "net_female"),
+        ("Net Third Gender", sc.net_third if sc else None, ext.get("net_third_gender", 0), "net_third_gender"),
+        ("Net Total", sc.net_total if sc else None, ext.get("net_total", 0), "net_total"),
+    ]:
+        ok = rep.match_results.get(match_key)
+        st = "[green]PASS[/green]" if ok is True else ("[red]FAIL[/red]" if ok is False else "[yellow]N/A[/yellow]")
+        table.add_row(label, str(exp_v if exp_v is not None else "N/A"), str(ext_v), st)
 
-    metrics = [
-        ("Total Records", gt.total_electors, ext.get("total_electors", 0), report.match_results.get("total_electors", False)),
-        ("Male", gt.male, ext.get("male", 0), report.match_results.get("male", False)),
-        ("Female", gt.female, ext.get("female", 0), report.match_results.get("female", False)),
-        ("Third Gender", gt.third_gender, ext.get("third_gender", 0), report.match_results.get("third_gender", False)),
-        ("Additions", gt.additions, ext.get("additions", 0), report.match_results.get("additions", False)),
-        ("Deletions", gt.deletions, ext.get("deletions", 0), report.match_results.get("deletions", False)),
-        ("Modifications (#)", gt.modifications, ext.get("modifications", 0), report.match_results.get("modifications", False)),
-    ]
+    for cp in rep.checkpoints:
+        st = "[green]PASS[/green]" if cp.passed else "[red]FAIL[/red]"
+        table.add_row(cp.checkpoint_name, "-", cp.details[:70], st)
 
-    for label, expected, extracted, match in metrics:
-        match_str = "[bold green]YES[/bold green]" if match else "[bold red]NO[/bold red]"
-        table.add_row(label, str(expected), str(extracted), match_str)
+    console.print(table)
+    console.print(f"[bold green]Saved:[/bold green] {res['output_file']}\n")
+    return res
 
-    console.print("\n", table)
 
-    # Closure equation
-    closure_str = (
-        f"[bold green]PASSED[/bold green]" if report.closure_assertion_passed else "[bold red]FAILED[/bold red]"
+def main():
+    parser = argparse.ArgumentParser(
+        description="Convert Indian Electoral Roll PDFs into verified Excel workbooks (Voters, Review, Summary)."
     )
-    console.print(
-        f"\n[bold]Closure Assertion:[/bold] {result['valid_records_count']} (Valid) + {result['errors_count']} (Errors) = {result['total_cards_detected']} (Detected Cards) [{closure_str}]"
-    )
+    parser.add_argument("input_path", type=str, help="Path to an Electoral Roll PDF file OR directory of PDFs for batch mode")
+    parser.add_argument("-o", "--output-dir", type=str, default=str(OUTPUT_DIR), help="Directory to write Excel outputs")
+    parser.add_argument("--labels-config", type=str, default=str(LABELS_CONFIG_PATH), help="Path to labels.json config")
+    parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads for card OCR")
+    parser.add_argument("--save-debug", action="store_true", help="Save page box debug images")
+    parser.add_argument("--debug-dir", type=str, default="debug_images", help="Directory for debug box images")
+    parser.add_argument("--fail-on-unverified", action="store_true", help="Exit non-zero if any workbook is NOT VERIFIED")
+    args = parser.parse_args()
 
-    console.print("\n[bold green]Output Excel Files Generated:[/bold green]")
-    for key, fpath in result["output_files"].items():
-        console.print(f" - [cyan]{key}:[/cyan] {fpath}")
+    in_path = Path(args.input_path)
+    if not in_path.exists():
+        console.print(f"[bold red]Error: Input path does not exist: {in_path}[/bold red]")
+        sys.exit(1)
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pipeline = ElectoralRollPipeline(labels_config_path=Path(args.labels_config), max_workers=args.workers)
+
+    pdf_files = sorted(in_path.glob("*.pdf")) if in_path.is_dir() else [in_path]
+    if not pdf_files:
+        console.print(f"[bold red]No PDF files found in: {in_path}[/bold red]")
+        sys.exit(1)
+
+    any_unverified = False
+    batch_rows = []
+    for pdf_file in pdf_files:
+        try:
+            res = process_single_pdf(pipeline, pdf_file, out_dir, save_debug=args.save_debug, debug_dir=Path(args.debug_dir))
+            if res["verification_status"] != "VERIFIED":
+                any_unverified = True
+            batch_rows.append((pdf_file.name, res["verification_status"], res["valid_records_count"], res["flagged_count"], res["deleted_count"]))
+        except Exception as e:
+            any_unverified = True
+            console.print(f"[bold red]Failed {pdf_file.name}:[/bold red] {e}")
+            batch_rows.append((pdf_file.name, f"ERROR: {e}", 0, 0, 0))
+
+    if len(pdf_files) > 1:
+        bt = Table(title=f"Batch Processing Summary ({len(pdf_files)} PDFs)", border_style="blue")
+        bt.add_column("PDF File")
+        bt.add_column("Status")
+        bt.add_column("Rows", justify="right")
+        bt.add_column("Review", justify="right")
+        bt.add_column("Deleted", justify="right")
+        for row in batch_rows:
+            bt.add_row(row[0], str(row[1]), str(row[2]), str(row[3]), str(row[4]))
+        console.print(bt)
+
+    if args.fail_on_unverified and any_unverified:
+        sys.exit(2)
 
 
 if __name__ == "__main__":
