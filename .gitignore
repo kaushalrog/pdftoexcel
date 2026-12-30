@@ -36,12 +36,24 @@ ENV/
 *.swp
 *.swo
 
-# Project specific runtime/temp artifacts
+# Project specific runtime/temp artifacts & sensitive roll files
+PDF/
 uploads/
 jobs_output/
+output/
+crops/
+debug/
+debug_images/
+samples/
 test_output/
 test_real_output/
 test_speed_output/
 scratch_*.py
+*.pdf
+*.xlsx
+*.xls
+*.png
+*.jpg
+*.jpeg
 *.log
 *.tmp
