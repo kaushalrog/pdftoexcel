@@ -10,6 +10,10 @@ uploads/
 jobs_output/
 output/
 tests/
+training/
+raw_data/
+dataset/
+checkpoints/
 *.log
 .DS_Store
 .vscode/
