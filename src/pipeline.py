@@ -114,11 +114,28 @@ class ElectoralRollPipeline:
             cleaned_img = self.status_detector.remove_stamp_for_ocr(crop_300.details_image)
             clean_text, clean_conf = self.ocr_engine.ocr_text_block(cleaned_img, enlarged=False)
             clean_fields = self.field_extractor.parse_text_block(clean_text)
-            if sum(bool(clean_fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender")) >= sum(
-                bool(fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender")
-            ):
+            best_score = sum(bool(clean_fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender"))
+            if best_score >= sum(bool(fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender")):
                 fields = clean_fields
                 best_conf = clean_conf
+            # For stamp-occluded cards still missing fields, try 400_gray + neural OCR cleanly
+            if best_score < 5:
+                g400_txt, g400_conf = self.ocr_engine.ocr_tesseract(
+                    self.ocr_engine.preprocess_400_gray(cleaned_img), psm=6, lang=self.ocr_engine.lang
+                )
+                g400_fields = self.field_extractor.parse_text_block(g400_txt)
+                g_score = sum(bool(g400_fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender"))
+                if g_score > best_score:
+                    fields = g400_fields
+                    best_conf = g400_conf
+                    best_score = g_score
+                if best_score < 5 and self.ocr_engine.has_paddle:
+                    n_txt, n_conf = self.ocr_engine.ocr_paddle(crop_300.details_image)
+                    if n_txt:
+                        n_fields = self.field_extractor.parse_text_block(n_txt)
+                        if sum(bool(n_fields.get(k)) for k in ("name", "relative_name", "house_no", "age", "gender")) > best_score:
+                            fields = n_fields
+                            best_conf = n_conf
 
         del_code, del_desc = (
             self.status_detector.parse_deletion_code(badge)
@@ -335,6 +352,7 @@ class ElectoralRollPipeline:
             supplement_logs=supplement_logs,
             detected_language=detected_lang,
             language_details=lang_details,
+            progress_callback=progress_callback,
         )
 
         # Export separate verification_report.xlsx
