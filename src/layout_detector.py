@@ -211,6 +211,9 @@ class LayoutDetector:
         if not deduped:
             return []
 
+        # Rebuild any missed grid positions that contain ink from neighbouring cards
+        deduped, rebuilt_set = self._rebuild_missing_grid_slots(deduped, binary, page_w, page_h)
+
         # Order cards into rows (top-to-bottom), and within each row left-to-right
         med_h = float(np.median([b[3] for b in deduped]))
         row_tol = max(12.0, med_h * 0.45)
@@ -245,9 +248,76 @@ class LayoutDetector:
                     "bbox": (int(x), int(y), int(w), int(h)),
                     "ink_density": round(ink_density, 4),
                     "skew_angle": skew_angle,
+                    "rebuilt_from_neighbors": (x, y, w, h) in rebuilt_set,
                 })
 
         return active_cards
+
+    def _rebuild_missing_grid_slots(
+        self,
+        detected: List[Tuple[int, int, int, int]],
+        binary: np.ndarray,
+        page_w: int,
+        page_h: int,
+    ) -> Tuple[List[Tuple[int, int, int, int]], set]:
+        """
+        Infer column x-centers and row y-centers from detected cards.
+        If a grid cell within the active grid range was missed by border detection
+        but contains structured ink (>= min_ink_density), rebuild its bbox from neighbours.
+        Skip truly empty positions.
+        """
+        if len(detected) < 2:
+            return detected, set()
+
+        med_w = int(round(float(np.median([b[2] for b in detected]))))
+        med_h = int(round(float(np.median([b[3] for b in detected]))))
+
+        # Cluster x positions into columns
+        xs_sorted = sorted(b[0] for b in detected)
+        col_clusters: List[List[int]] = []
+        for x in xs_sorted:
+            if not col_clusters or abs(x - float(np.mean(col_clusters[-1]))) > med_w * 0.45:
+                col_clusters.append([x])
+            else:
+                col_clusters[-1].append(x)
+        col_xs = [int(round(float(np.mean(cl)))) for cl in col_clusters]
+
+        # Cluster y positions into rows
+        ys_sorted = sorted(b[1] for b in detected)
+        row_clusters: List[List[int]] = []
+        for y in ys_sorted:
+            if not row_clusters or abs(y - float(np.mean(row_clusters[-1]))) > med_h * 0.45:
+                row_clusters.append([y])
+            else:
+                row_clusters[-1].append(y)
+        row_ys = [int(round(float(np.mean(cl)))) for cl in row_clusters]
+
+        rebuilt = set()
+        augmented = list(detected)
+        for ry in row_ys:
+            for cx in col_xs:
+                cand = (
+                    max(0, cx),
+                    max(0, ry),
+                    min(med_w, page_w - max(0, cx)),
+                    min(med_h, page_h - max(0, ry)),
+                )
+                if cand[2] < int(med_w * 0.7) or cand[3] < int(med_h * 0.7):
+                    continue
+                if any(self._iou(cand, existing) > 0.35 for existing in augmented):
+                    continue
+                # Check interior ink density (ignoring outer 10px border margin)
+                mx = max(8, int(cand[2] * 0.04))
+                my = max(8, int(cand[3] * 0.06))
+                interior = binary[cand[1] + my:cand[1] + cand[3] - my, cand[0] + mx:cand[0] + cand[2] - mx]
+                if interior.size == 0:
+                    continue
+                ink_density = float(cv2.countNonZero(interior)) / float(interior.size)
+                if ink_density >= self.min_ink_density:
+                    augmented.append(cand)
+                    rebuilt.add(cand)
+
+        return augmented, rebuilt
 
     def draw_debug_boxes(
         self,
