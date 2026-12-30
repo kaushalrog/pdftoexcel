@@ -34,6 +34,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const metricDeleted = document.getElementById("metricDeleted");
 
   const downloadVotersBtn = document.getElementById("downloadVotersBtn");
+  const downloadReportBtn = document.getElementById("downloadReportBtn");
   const downloadBatchZipBtn = document.getElementById("downloadBatchZipBtn");
   const saveEditedBtn = document.getElementById("saveEditedBtn");
   const activeFileNameLabel = document.getElementById("activeFileNameLabel");
@@ -212,7 +213,8 @@ document.addEventListener("DOMContentLoaded", () => {
         : "-";
       const actions = it.status === "completed"
         ? `<button type="button" class="filter-tab" onclick="window.__openJob('${it.job_id}')">Review</button>
-           <a class="filter-tab" href="/api/download/${it.job_id}/voters" style="text-decoration:none;">.xlsx</a>`
+           <a class="filter-tab" href="/api/download/${it.job_id}/voters" style="text-decoration:none;">voters</a>
+           <a class="filter-tab" href="/api/download/${it.job_id}/report" style="text-decoration:none;">report</a>`
         : (it.progress?.message || it.status);
       tr.innerHTML = `
         <td>${it.filename}</td>
@@ -245,13 +247,18 @@ document.addEventListener("DOMContentLoaded", () => {
     const res = job.result || {};
     const ext = res.extracted_totals || {};
     const sc = res.summary_counts || {};
+    const rv = res.reverification_summary || {};
     const pagesInv = res.pages_involved || [];
+
+    const step2Note = rv.total_rows_checked != null
+      ? ` · Step 2: ${rv.filled_on_reverification || 0} filled, ${rv.replaced_on_reverification || 0} replaced, ${rv.flagged_cells_count || 0} yellow, ${rv.blank_cells_remaining || 0} blank`
+      : "";
 
     bannerTitleText.textContent = `Reconciliation: ${res.verification_status || "UNKNOWN"}`;
     bannerTitleText.style.color = res.verification_status === "VERIFIED" ? "#34D399" : "#F87171";
-    bannerSubtitleText.textContent = pagesInv.length
+    bannerSubtitleText.textContent = (pagesInv.length
       ? `Pages with issues: ${pagesInv.join(", ")}`
-      : "All page closure, serial sequence (1..N), and Summary counts matched.";
+      : "All page closure, serial sequence (1..N), and Summary counts matched.") + step2Note;
 
     metricTotalElectors.textContent = res.valid_records_count || 0;
     metricGenderBreakdown.textContent = `${ext.net_male || 0} / ${ext.net_female || 0} / ${ext.net_third_gender || 0}`;
@@ -264,6 +271,11 @@ document.addEventListener("DOMContentLoaded", () => {
     downloadVotersBtn.onclick = () => {
       window.location.href = `/api/download/${job.job_id}/voters`;
     };
+    if (downloadReportBtn) {
+      downloadReportBtn.onclick = () => {
+        window.location.href = `/api/download/${job.job_id}/report`;
+      };
+    }
 
     allRecords = res.records || [];
     selectedCardId = null;
@@ -366,6 +378,9 @@ document.addEventListener("DOMContentLoaded", () => {
           rec[field] = e.target.innerText.trim();
           if (field === "relation_type" || field === "relation_name") {
             rec.father_name = rec.relation_type === "Father" ? rec.relation_name : "";
+          } else if (field === "father_name" && (!rec.relation_type || rec.relation_type === "Father")) {
+            rec.relation_type = "Father";
+            rec.relation_name = rec.father_name;
           }
         }
       });
