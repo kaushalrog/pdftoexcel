@@ -19,18 +19,21 @@ class RelationshipEnum(str, Enum):
 
 
 class ElectorStatus(str, Enum):
-    ACTIVE = "ACTIVE"
-    MODIFIED = "MODIFIED"
-    ADDED = "ADDED"
+    OK = "OK"
+    REVIEW = "REVIEW"
     DELETED = "DELETED"
-    UNKNOWN = "UNKNOWN"
+    # Legacy aliases kept for backward-compatibility with existing unit test imports if needed
+    ACTIVE = "OK"
+    MODIFIED = "OK"
+    ADDED = "OK"
+    UNKNOWN = "REVIEW"
 
 
 class RecordType(str, Enum):
     MOTHER_ROLL = "MOTHER_ROLL"
     SUPPLEMENT_ADDITION = "SUPPLEMENT_ADDITION"
     SUPPLEMENT_DELETION = "SUPPLEMENT_DELETION"
-    SUPPLEMENT_MODIFICATION = "SUPPLEMENT_MODIFICATION"
+    SUPPLEMENT_CORRECTION = "SUPPLEMENT_CORRECTION"
 
 
 class PageType(str, Enum):
@@ -39,15 +42,20 @@ class PageType(str, Enum):
     VOTER_GRID = "VOTER_GRID"
     ADDITIONS = "ADDITIONS"
     DELETIONS = "DELETIONS"
+    CORRECTIONS = "CORRECTIONS"
     SUMMARY = "SUMMARY"
     UNKNOWN = "UNKNOWN"
 
 
-class ExtractionTier(str, Enum):
-    TIER_1 = "Tier 1"
-    TIER_2 = "Tier 2 retry"
-    TIER_3 = "Tier 3 vision escalation"
-    MANUAL_REVIEW = "Manual review required"
+class PageClassificationLog(BaseModel):
+    page_no: int
+    page_type: PageType
+    evidence: str = ""
+    card_count: int = 0
+    skew_angle: float = 0.0
+    render_dpi: int = 300
+    image_size: str = ""
+    error: str = ""
 
 
 class CardBoundingBox(BaseModel):
@@ -67,25 +75,56 @@ class VoterRecord(BaseModel):
     has_hash_marker: bool = False
     voter_id: str = ""
     name: str = ""
-    relationship_type: Optional[RelationshipEnum] = None
-    relative_name: str = ""
+    father_name: str = ""
     house_no: str = ""
     age: Optional[int] = None
+    raw_age_text: str = ""
     gender: Optional[GenderEnum] = None
+    raw_gender_text: str = ""
+    relationship_type: Optional[RelationshipEnum] = None
+    relative_name: str = ""
+    status: ElectorStatus = ElectorStatus.OK
+    review_reasons: List[str] = Field(default_factory=list)
+    page_no: int = 0
+    card_index: int = 0
+    card_id: str = ""
+    record_type: RecordType = RecordType.MOTHER_ROLL
+    deletion_reason_code: Optional[str] = None
+    deletion_reason_desc: Optional[str] = None
+    ocr_confidence: float = 0.0
+    labels_found: Dict[str, bool] = Field(default_factory=dict)
+    serial_mismatch: bool = False
+    epic_mismatch: bool = False
+    enlarged_crop_diff: bool = False
+    stamp_detected: bool = False
+    crop_image_path: Optional[str] = None
+    # Legacy optional metadata fields
     photo_status: str = "Available"
     section_no: Optional[int] = None
     section_name: str = ""
     assembly_constituency: str = ""
     part_no: str = ""
-    page_no: int = 0
-    card_id: str = ""
-    status: ElectorStatus = ElectorStatus.ACTIVE
-    record_type: RecordType = RecordType.MOTHER_ROLL
-    deletion_reason_code: Optional[str] = None
-    deletion_reason_desc: Optional[str] = None
-    ocr_confidence: float = 0.0
-    extraction_tier: str = ExtractionTier.TIER_1.value
+    extraction_tier: str = "300 DPI"
     extraction_notes: str = ""
+
+    @property
+    def review_reason_text(self) -> str:
+        return "; ".join(self.review_reasons)
+
+    @property
+    def is_flagged(self) -> bool:
+        return self.status == ElectorStatus.REVIEW or len(self.review_reasons) > 0
+
+
+class SupplementLogEntry(BaseModel):
+    serial_number: Optional[int] = None
+    voter_id: str = ""
+    action: str  # "ADDITION", "DELETION", "CORRECTION", "INLINE_MODIFICATION", "INLINE_DELETION"
+    page_no: int = 0
+    card_index: int = 0
+    original_values: Dict[str, Any] = Field(default_factory=dict)
+    new_values: Dict[str, Any] = Field(default_factory=dict)
+    note: str = ""
 
 
 class ExtractionError(BaseModel):
@@ -99,36 +138,68 @@ class ExtractionError(BaseModel):
     suggested_action: str = "Manual review required"
 
 
+class SummaryCounts(BaseModel):
+    mother_male: Optional[int] = None
+    mother_female: Optional[int] = None
+    mother_third: Optional[int] = None
+    mother_total: Optional[int] = None
+    additions_male: Optional[int] = None
+    additions_female: Optional[int] = None
+    additions_third: Optional[int] = None
+    additions_total: Optional[int] = None
+    deletions_male: Optional[int] = None
+    deletions_female: Optional[int] = None
+    deletions_third: Optional[int] = None
+    deletions_total: Optional[int] = None
+    gender_diff_male: Optional[int] = None
+    gender_diff_female: Optional[int] = None
+    gender_diff_third: Optional[int] = None
+    gender_diff_total: Optional[int] = None
+    net_male: Optional[int] = None
+    net_female: Optional[int] = None
+    net_third: Optional[int] = None
+    net_total: Optional[int] = None
+    modifications: Optional[int] = None
+    parse_warnings: List[str] = Field(default_factory=list)
+
+
 class GroundTruthSummary(BaseModel):
     starting_serial: int = 1
-    ending_serial: int = 1139
-    total_electors: int = 1139
-    male: int = 553
-    female: int = 586
+    ending_serial: int = 0
+    total_electors: int = 0
+    male: int = 0
+    female: int = 0
     third_gender: int = 0
     additions: int = 0
     deletions: int = 0
-    modifications: int = 1
+    modifications: int = 0
 
 
 class CheckpointResult(BaseModel):
     checkpoint_name: str
     passed: bool
     details: str
+    pages_involved: List[int] = Field(default_factory=list)
     metrics: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ValidationReport(BaseModel):
     is_valid: bool = False
+    verification_status: str = "NOT VERIFIED"
+    summary_counts: Optional[SummaryCounts] = None
     expected_totals: GroundTruthSummary = Field(default_factory=GroundTruthSummary)
     extracted_totals: Dict[str, int] = Field(default_factory=dict)
     match_results: Dict[str, bool] = Field(default_factory=dict)
     closure_assertion_passed: bool = False
     total_cards_detected: int = 0
     valid_records_count: int = 0
+    flagged_count: int = 0
+    deleted_count: int = 0
     errors_count: int = 0
+    pages_involved: List[int] = Field(default_factory=list)
     checkpoints: List[CheckpointResult] = Field(default_factory=list)
-    section_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
+    page_logs: List[PageClassificationLog] = Field(default_factory=list)
+    supplement_logs: List[SupplementLogEntry] = Field(default_factory=list)
 
 
 class ProgressUpdate(BaseModel):
