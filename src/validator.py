@@ -1,51 +1,43 @@
-"""Validator: Aggregates validation metrics into formatted audit summaries."""
+"""Validator: Consolidates per-row validation and full-roll reconciliation."""
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 from src.cross_verifier import CrossVerifier
 from src.models import (
-    CheckpointResult,
     ExtractionError,
-    GroundTruthSummary,
+    PageClassificationLog,
+    SummaryCounts,
+    SupplementLogEntry,
     ValidationReport,
     VoterRecord,
 )
 
 
 class PipelineValidator:
-    """Consolidates cross-verification assertions into a comprehensive validation report."""
+    """Runs validation flags and reconciliation checks."""
 
-    def __init__(self, ground_truth: GroundTruthSummary = None, known_sections: List[str] = None):
-        self.verifier = CrossVerifier(ground_truth, known_sections)
+    def __init__(self):
+        self.verifier = CrossVerifier()
+
+    def validate_records(self, records: List[VoterRecord]) -> List[VoterRecord]:
+        return self.verifier.validate_and_flag_records(records)
 
     def validate_dataset(
         self,
         records: List[VoterRecord],
         errors: List[ExtractionError],
         page_card_counts: Dict[int, int],
-        total_cards_detected: int
+        total_cards_detected: int,
+        page_logs: Optional[List[PageClassificationLog]] = None,
+        summary_counts: Optional[SummaryCounts] = None,
+        supplement_logs: Optional[List[SupplementLogEntry]] = None,
     ) -> ValidationReport:
-        """Run all verification checkpoints and produce full ValidationReport."""
-
-        # Checkpoint A (Per-card) audit summary
-        invalid_card_count = 0
-        for r in records:
-            valid, _ = self.verifier.run_checkpoint_a_card(r)
-            if not valid:
-                invalid_card_count += 1
-
-        cp_a = CheckpointResult(
-            checkpoint_name="Checkpoint A: Per-Card Completeness",
-            passed=invalid_card_count == 0,
-            details=f"Audited {len(records)} records. {invalid_card_count} records have missing mandatory fields.",
-            metrics={"invalid_records": invalid_card_count}
+        self.verifier.validate_and_flag_records(records)
+        return self.verifier.reconcile(
+            records=records,
+            page_card_counts=page_card_counts,
+            total_cards_detected=total_cards_detected,
+            page_logs=page_logs or [],
+            summary_counts=summary_counts,
+            supplement_logs=supplement_logs or [],
+            errors=errors,
         )
-
-        # Checkpoint B (Per-page & Section)
-        cp_b = self.verifier.run_checkpoint_b_page_and_section(records, page_card_counts)
-
-        # Checkpoint C (Document Ground Truth & Closure)
-        report, cp_c = self.verifier.run_checkpoint_c_ground_truth(records, errors, total_cards_detected)
-
-        report.checkpoints = [cp_a, cp_b, cp_c]
-        report.is_valid = cp_a.passed and cp_b.passed and cp_c.passed
-        return report

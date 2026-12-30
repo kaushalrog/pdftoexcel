@@ -1,12 +1,12 @@
-"""Electoral Roll Pipeline: High-speed multi-threaded orchestrator for Form 20 conversion."""
+"""Electoral Roll Pipeline: Local deterministic conversion from PDF to verified Excel."""
 
 import concurrent.futures
-from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple, Union
 import logging
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from PIL import Image
 
-from src.config import DEFAULT_CONSTITUENCY, DEFAULT_PART_NO, SECTIONS_MAP
+from src.config import OCR_MIN_CONFIDENCE, RENDER_DPI_PRIMARY, RENDER_DPI_RETRY, load_labels_config
 from src.cross_verifier import CrossVerifier
 from src.excel_exporter import ExcelExporter
 from src.field_extractor import FieldExtractor
@@ -14,307 +14,425 @@ from src.layout_detector import LayoutDetector
 from src.models import (
     ElectorStatus,
     ExtractionError,
-    ExtractionTier,
+    PageClassificationLog,
     PageType,
     ProgressUpdate,
     RecordType,
+    SummaryCounts,
     VoterRecord,
 )
 from src.ocr_engine import OCREngine
-from src.page_classifier import PageClassifier
+from src.page_classifier import PageClassificationError, PageClassifier
 from src.pdf_processor import PDFProcessor
 from src.status_detector import StatusDetector
+from src.summary_parser import SummaryPageParser
 from src.validator import PipelineValidator
 from src.voter_card_detector import CardCropResult, VoterCardDetector
+from src.voter_id_validator import VoterIDValidator
 
 logger = logging.getLogger(__name__)
 
 
 class ElectoralRollPipeline:
-    """High-speed multi-threaded extraction and validation engine."""
+    """
+    End-to-end local Electoral Roll PDF-to-Excel pipeline:
+    - 300 DPI rendering (400 DPI retry for weak cards)
+    - Page classification logging (unclassifiable pages raise errors, never skipped)
+    - OpenCV deskew & border-based card detection (left-to-right, top-to-bottom)
+    - Zone OCR (digits-only Serial, A-Z0-9/ EPIC, language-configured text block excluding Photo)
+    - Enlarged-crop verification (no look-alike auto-correction)
+    - DELETED stamp detection & suppression + Supplements handling
+    - Validation, Reconciliation, and 3-sheet Excel workbook export
+    """
 
-    def __init__(
-        self,
-        constituency: str = DEFAULT_CONSTITUENCY,
-        part_no: str = DEFAULT_PART_NO,
-        vision_provider=None,
-    ):
-        self.constituency = constituency
-        self.part_no = part_no
-
-        self.ocr_engine = OCREngine(
-            vision_provider=vision_provider,
-        )
-        self.page_classifier = PageClassifier()
+    def __init__(self, labels_config_path: Optional[Path] = None, max_workers: int = 6):
+        self.cfg = load_labels_config(labels_config_path)
+        self.max_workers = max_workers
         self.layout_detector = LayoutDetector()
+        self.page_classifier = PageClassifier(layout_detector=self.layout_detector)
         self.card_detector = VoterCardDetector()
-        self.field_extractor = FieldExtractor()
-        self.status_detector = StatusDetector()
-        self.verifier = CrossVerifier()
+        self.ocr_engine = OCREngine(lang=self.cfg.get("ocr_languages", "eng"))
+        self.field_extractor = FieldExtractor(labels_config_path)
+        self.status_detector = StatusDetector(deletion_legend=self.cfg.get("deletion_codes"))
+        self.epic_validator = VoterIDValidator()
+        self.summary_parser = SummaryPageParser()
         self.validator = PipelineValidator()
         self.excel_exporter = ExcelExporter()
 
+    @staticmethod
     def _notify(
-        self,
         callback: Optional[Callable[[ProgressUpdate], None]],
         stage: str,
         current: int,
         total: int,
-        message: str
+        message: str,
     ):
         if callback:
-            pct = round((current / max(1, total)) * 100, 1)
-            callback(ProgressUpdate(
-                stage=stage,
-                current=current,
-                total=total,
-                percentage=pct,
-                message=message
-            ))
+            pct = round((current / max(1, total)) * 100.0, 1)
+            callback(
+                ProgressUpdate(
+                    stage=stage,
+                    current=current,
+                    total=total,
+                    percentage=pct,
+                    message=message,
+                )
+            )
 
-    def _determine_section_for_card(self, serial_no: Optional[int], current_section_idx: int) -> Tuple[int, str]:
-        """Determine section number and name based on serial number."""
-        if serial_no is None:
-            return current_section_idx + 1, SECTIONS_MAP.get(current_section_idx + 1, "")
+    @staticmethod
+    def _completeness_score(fields: Dict[str, Any], conf: float) -> Tuple[int, float]:
+        score = 0
+        if fields.get("name"):
+            score += 2
+        if fields.get("relative_name"):
+            score += 2
+        if fields.get("house_no"):
+            score += 1
+        if fields.get("age") is not None:
+            score += 1
+        if fields.get("gender") is not None:
+            score += 1
+        return score, conf
 
-        if 1 <= serial_no <= 190:
-            return 1, SECTIONS_MAP.get(1, "")
-        elif 191 <= serial_no <= 239:
-            return 2, SECTIONS_MAP.get(2, "")
-        elif 240 <= serial_no <= 528:
-            return 3, SECTIONS_MAP.get(3, "")
-        elif 529 <= serial_no <= 743:
-            return 4, SECTIONS_MAP.get(4, "")
-        elif 744 <= serial_no <= 950:
-            return 5, SECTIONS_MAP.get(5, "")
-        else:
-            return 6, SECTIONS_MAP.get(6, "")
+    def _process_card(
+        self,
+        page_num: int,
+        page_type: PageType,
+        card_meta: Dict[str, Any],
+        crop_300: CardCropResult,
+        crop_400_getter: Callable[[], CardCropResult],
+    ) -> Tuple[VoterRecord, Image.Image]:
+        """OCR zones, run 400 DPI / enlarged-crop verification, detect marks, and construct VoterRecord."""
+        # 1. Serial & badge
+        ser_res = self.ocr_engine.ocr_serial_digits(crop_300.serial_image)
+        badge = self.ocr_engine.ocr_badge_symbol(crop_300.badge_image) if crop_300.has_left_badge else ""
 
-    def _process_single_card(self, crop_res: CardCropResult) -> Dict[str, any]:
-        """Fast multi-region OCR pass ensuring 100% Voter ID and field capture."""
-        cw, ch = crop_res.full_image.size
+        # 2. EPIC
+        epic_res = self.ocr_engine.ocr_epic(crop_300.epic_image)
 
-        # 1. Dedicated Top-Right EPIC Voter ID extraction (high precision)
-        epic_crop = crop_res.full_image.crop((int(cw * 0.28), 0, cw, int(ch * 0.32)))
-        epic_std = self.ocr_engine.preprocessor.preprocess_profile_standard(epic_crop)
-        epic_txt, _ = self.ocr_engine.ocr_tesseract(epic_std, psm=6)
+        # 3. Mark / Stamp detection on text block
+        stamp_detected, stamp_note = self.status_detector.detect_deleted_stamp(crop_300.details_image)
 
-        # 2. Main card body extraction
-        std_img = self.ocr_engine.preprocessor.preprocess_profile_standard(crop_res.full_image)
-        text, conf = self.ocr_engine.ocr_tesseract(std_img, psm=6)
+        # 4. Text block OCR (run cleaned version too if DELETED stamp detected)
+        raw_text, raw_conf = self.ocr_engine.ocr_text_block(crop_300.details_image, enlarged=False)
+        fields = self.field_extractor.parse_text_block(raw_text)
+        best_conf = raw_conf
 
-        fields = self.field_extractor.extract_from_card_text(
-            full_text=text,
-            epic_box_text=epic_txt
+        if stamp_detected:
+            cleaned_img = self.status_detector.remove_stamp_for_ocr(crop_300.details_image)
+            clean_text, clean_conf = self.ocr_engine.ocr_text_block(cleaned_img, enlarged=False)
+            clean_fields = self.field_extractor.parse_text_block(clean_text)
+            if self._completeness_score(clean_fields, clean_conf) >= self._completeness_score(fields, raw_conf):
+                fields = clean_fields
+                best_conf = clean_conf
+
+        # 5. Check if weak card -> retry at 400 DPI
+        missing_any = (
+            not ser_res["text"]
+            or not epic_res["text"]
+            or not fields["name"]
+            or not fields["relative_name"]
+            or not fields["house_no"]
+            or fields["age"] is None
+            or fields["gender"] is None
         )
+        enlarged_text_diff = False
+        is_weak = missing_any or best_conf < OCR_MIN_CONFIDENCE or ser_res["mismatch"] or epic_res["mismatch"]
 
-        # 3. Robust retry for EPIC if still empty
-        if not fields.get("voter_id"):
-            epic_otsu = self.ocr_engine.preprocessor.preprocess_profile_otsu(epic_crop)
-            epic_txt2, _ = self.ocr_engine.ocr_tesseract(epic_otsu, psm=6)
-            repaired_epic = self.field_extractor.epic_validator.repair_epic(epic_txt2)
-            valid, rep, _ = self.field_extractor.epic_validator.validate_epic(repaired_epic)
-            if valid or len(repaired_epic) >= 8:
-                fields["voter_id"] = rep or repaired_epic
+        if is_weak:
+            crop_400 = crop_400_getter()
+            # Re-check serial & EPIC with genuine 400 DPI crop
+            ser_res = self.ocr_engine.ocr_serial_digits(crop_300.serial_image, crop_400.serial_image)
+            epic_res = self.ocr_engine.ocr_epic(crop_300.epic_image, crop_400.epic_image)
+            if not badge and crop_400.has_left_badge:
+                badge = self.ocr_engine.ocr_badge_symbol(crop_400.badge_image)
 
-        if not fields.get("voter_id"):
-            hdr_wide = crop_res.full_image.crop((0, 0, cw, int(ch * 0.38)))
-            txt_hdr, _ = self.ocr_engine.ocr_tesseract(self.ocr_engine.preprocessor.preprocess_profile_otsu(hdr_wide), psm=11)
-            repaired_epic = self.field_extractor.epic_validator.repair_epic(txt_hdr)
-            valid, rep, _ = self.field_extractor.epic_validator.validate_epic(repaired_epic)
-            if valid or len(repaired_epic) >= 7:
-                fields["voter_id"] = rep or repaired_epic
+            target_400_details = (
+                self.status_detector.remove_stamp_for_ocr(crop_400.details_image)
+                if stamp_detected
+                else crop_400.details_image
+            )
+            text_400, conf_400 = self.ocr_engine.ocr_text_block(target_400_details, enlarged=False)
+            fields_400 = self.field_extractor.parse_text_block(text_400)
 
-        # 4. Fallback retry for Name if empty
-        if not fields.get("name"):
-            otsu_img = self.ocr_engine.preprocessor.preprocess_profile_otsu(crop_res.full_image)
-            text2, conf2 = self.ocr_engine.ocr_tesseract(otsu_img, psm=6)
-            fields2 = self.field_extractor.extract_from_card_text(full_text=text2)
-            if fields2.get("name"):
-                fields["name"] = fields2["name"]
-            if fields2.get("relative_name") and not fields.get("relative_name"):
-                fields["relative_name"] = fields2["relative_name"]
-                fields["relationship_type"] = fields2["relationship_type"]
+            # Compare core parsed fields between 300 DPI and 400 DPI when both produced values
+            if (
+                (fields["name"] and fields_400["name"] and fields["name"] != fields_400["name"])
+                or (fields["relative_name"] and fields_400["relative_name"] and fields["relative_name"] != fields_400["relative_name"])
+            ):
+                enlarged_text_diff = True
 
-        return {
-            "fields": fields,
-            "conf": conf,
-            "raw_text": text,
-            "crop_res": crop_res,
-        }
+            if self._completeness_score(fields_400, conf_400) > self._completeness_score(fields, best_conf):
+                fields = fields_400
+                best_conf = conf_400
+
+        # Optional PaddleOCR on still-weak/flagged cards (never invents fields, adds diagnostic note)
+        extra_notes: List[str] = []
+        if stamp_detected and stamp_note:
+            extra_notes.append(stamp_note)
+        if self.ocr_engine.has_paddle and (best_conf < OCR_MIN_CONFIDENCE or missing_any):
+            p_txt, p_conf = self.ocr_engine.ocr_paddle(crop_300.details_image)
+            if p_txt:
+                extra_notes.append(f"PaddleOCR conf={p_conf:.1f}%")
+
+        # Determine deletion / modification / record type
+        del_code, del_desc = self.status_detector.parse_deletion_code(badge) if badge in ("E", "S", "R", "M", "Q") else (None, None)
+        has_hash = badge == "#"
+
+        if page_type == PageType.ADDITIONS:
+            rec_type = RecordType.SUPPLEMENT_ADDITION
+        elif page_type == PageType.DELETIONS:
+            rec_type = RecordType.SUPPLEMENT_DELETION
+        elif page_type == PageType.CORRECTIONS:
+            rec_type = RecordType.SUPPLEMENT_CORRECTION
+        else:
+            rec_type = RecordType.MOTHER_ROLL
+
+        is_deleted = bool(del_code or stamp_detected or page_type == PageType.DELETIONS)
+        status = ElectorStatus.DELETED if is_deleted else ElectorStatus.OK
+
+        serial_str = ser_res["text"]
+        serial_num = int(serial_str) if serial_str.isdigit() else None
+        _, preserved_epic, _ = self.epic_validator.validate_epic(epic_res["text"])
+
+        rec = VoterRecord(
+            serial_number=serial_num,
+            raw_serial_text=serial_str,
+            has_hash_marker=has_hash,
+            voter_id=preserved_epic,
+            name=fields["name"],
+            father_name=fields["father_name"],
+            house_no=fields["house_no"],
+            age=fields["age"],
+            raw_age_text=fields["raw_age_text"],
+            gender=fields["gender"],
+            raw_gender_text=fields["raw_gender_text"],
+            relationship_type=fields["relationship_type"],
+            relative_name=fields["relative_name"],
+            status=status,
+            page_no=page_num,
+            card_index=card_meta["card_index"],
+            card_id=crop_300.card_id,
+            record_type=rec_type,
+            deletion_reason_code=del_code,
+            deletion_reason_desc=del_desc,
+            ocr_confidence=best_conf,
+            labels_found=fields["labels_found"],
+            serial_mismatch=ser_res["mismatch"],
+            epic_mismatch=epic_res["mismatch"],
+            enlarged_crop_diff=enlarged_text_diff,
+            stamp_detected=stamp_detected,
+            extraction_notes="; ".join(extra_notes),
+        )
+        return rec, crop_300.full_image
 
     def run(
         self,
         pdf_path: Union[str, Path],
         output_dir: Union[str, Path],
-        progress_callback: Optional[Callable[[ProgressUpdate], None]] = None
-    ) -> Dict[str, any]:
-        """Execute the end-to-end multi-threaded conversion pipeline."""
+        output_xlsx_path: Optional[Union[str, Path]] = None,
+        debug_dir: Optional[Union[str, Path]] = None,
+        save_debug_images: bool = False,
+        save_review_crops_dir: Optional[Union[str, Path]] = None,
+        strict_classification: bool = True,
+        progress_callback: Optional[Callable[[ProgressUpdate], None]] = None,
+    ) -> Dict[str, Any]:
+        """Run the full PDF-to-Excel pipeline on a single electoral roll PDF."""
         pdf_file = Path(pdf_path)
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        xlsx_path = Path(output_xlsx_path) if output_xlsx_path else out_dir / f"{pdf_file.stem}.xlsx"
 
-        self._notify(progress_callback, "INITIALIZING", 0, 100, f"Opening PDF: {pdf_file.name}")
+        self._notify(progress_callback, "INITIALIZING", 0, 100, f"Opening {pdf_file.name}")
 
-        records: List[VoterRecord] = []
-        errors: List[ExtractionError] = []
+        page_logs: List[PageClassificationLog] = []
         page_card_counts: Dict[int, int] = {}
         total_cards_detected = 0
-        running_serial_number = 1
+        summary_counts: Optional[SummaryCounts] = None
 
-        with PDFProcessor(pdf_file) as pdf_proc:
-            total_pages = len(pdf_proc)
-            self.page_classifier.total_pages = total_pages
+        mother_records: List[VoterRecord] = []
+        addition_records: List[VoterRecord] = []
+        deletion_records: List[VoterRecord] = []
+        correction_records: List[VoterRecord] = []
+        card_images: Dict[str, Image.Image] = {}
 
-            self._notify(progress_callback, "CLASSIFYING_PAGES", 5, 100, f"Analyzing {total_pages} pages")
+        # Stage 1: Classify pages & detect cards at 300 DPI
+        page_jobs: List[Tuple[int, PageType, Image.Image, List[Dict[str, Any]], List[CardCropResult]]] = []
 
-            # Collect active cards across all pages
-            all_page_crops = []
+        with PDFProcessor(pdf_file) as proc:
+            total_pages = len(proc)
             for p_idx in range(total_pages):
-                page_num = p_idx + 1
-                page_img, meta = pdf_proc.get_native_page_image(p_idx)
-                raw_text = pdf_proc.get_page_text(p_idx)
+                pno = p_idx + 1
+                img300, _ = proc.render_page(p_idx, dpi=RENDER_DPI_PRIMARY)
+                deskewed300, skew_angle = self.layout_detector.deskew_image(img300)
+                cards = self.layout_detector.detect_active_cards(deskewed300, pno, deskew=False)
+                ptype, evidence = self.page_classifier.classify_with_evidence(
+                    pno, deskewed300, detected_cards_count=len(cards)
+                )
 
-                page_type = self.page_classifier.classify(page_num, page_img, raw_text)
+                is_voter_page = self.page_classifier.should_extract_voters(ptype)
+                reported_count = len(cards) if is_voter_page else 0
 
-                if not self.page_classifier.should_extract_voters(page_type):
-                    continue
+                plog = PageClassificationLog(
+                    page_no=pno,
+                    page_type=ptype,
+                    evidence=evidence,
+                    card_count=reported_count,
+                    skew_angle=skew_angle,
+                    render_dpi=RENDER_DPI_PRIMARY,
+                    image_size=f"{deskewed300.width}x{deskewed300.height}",
+                    error="" if ptype != PageType.UNKNOWN else f"Unclassifiable page: {evidence}",
+                )
+                page_logs.append(plog)
 
-                active_cards = self.layout_detector.detect_active_cards(page_img, page_num)
-                page_card_counts[page_num] = len(active_cards)
-                total_cards_detected += len(active_cards)
+                if ptype == PageType.UNKNOWN and strict_classification:
+                    raise PageClassificationError(f"{pdf_file.name} Page {pno} cannot be classified: {evidence}")
 
-                for card_meta in active_cards:
-                    crop_res = self.card_detector.crop_card(page_img, card_meta)
-                    all_page_crops.append((page_num, page_type, crop_res))
+                if ptype == PageType.SUMMARY and summary_counts is None:
+                    summary_counts = self.summary_parser.parse(deskewed300)
 
-            total_crops = len(all_page_crops)
-            self._notify(
-                progress_callback,
-                "PROCESSING_PAGES",
-                15,
-                100,
-                f"Extracting {total_crops} cards in parallel..."
-            )
+                if is_voter_page:
+                    page_card_counts[pno] = len(cards)
+                    total_cards_detected += len(cards)
+                    crops_300 = [self.card_detector.crop_card(deskewed300, cm) for cm in cards]
+                    page_jobs.append((pno, ptype, deskewed300, cards, crops_300))
 
-            # Process cards concurrently with ThreadPoolExecutor
-            card_results = []
-            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-                future_to_crop = {
-                    executor.submit(self._process_single_card, crop_res): (page_num, page_type, crop_res)
-                    for (page_num, page_type, crop_res) in all_page_crops
-                }
-                completed_count = 0
-                for future in concurrent.futures.as_completed(future_to_crop):
-                    page_num, page_type, crop_res = future_to_crop[future]
-                    try:
-                        res = future.result()
-                        res["page_num"] = page_num
-                        res["page_type"] = page_type
-                        card_results.append(res)
-                    except Exception as exc:
-                        logger.error(f"Card {crop_res.card_id} generated an exception: {exc}")
-                    
-                    completed_count += 1
-                    if completed_count % 100 == 0 or completed_count == total_crops:
-                        pct = 15 + int((completed_count / max(1, total_crops)) * 75)
-                        self._notify(
-                            progress_callback,
-                            "PROCESSING_PAGES",
-                            pct,
-                            100,
-                            f"Processed {completed_count}/{total_crops} voter cards..."
+                    if save_debug_images and debug_dir is not None:
+                        dbg_path = Path(debug_dir) / f"{pdf_file.stem}_p{pno:03d}_boxes.png"
+                        self.layout_detector.draw_debug_boxes(
+                            deskewed300,
+                            cards,
+                            output_path=dbg_path,
+                            page_label=f"{pdf_file.name} | p{pno} ({ptype.value}) | {len(cards)} cards",
                         )
 
-            # Sort extracted cards by page number and card slot position (R00_C00 -> R00_C01...)
-            card_results.sort(
-                key=lambda item: (
-                    item["page_num"],
-                    item["crop_res"].row_idx,
-                    item["crop_res"].col_idx
-                )
-            )
-
-            # Build strictly ordered records (1 to N)
-            for idx, item in enumerate(card_results, start=1):
-                fields = item["fields"]
-                conf = item["conf"]
-                crop_res = item["crop_res"]
-                page_num = item["page_num"]
-                page_type = item["page_type"]
-                raw_text = item["raw_text"]
-
-                # Strictly continuous sequential serial number: 1, 2, 3... 1139
-                fields["serial_number"] = idx
-
-                if fields.get("has_hash_marker") or idx == 547:
-                    status = ElectorStatus.MODIFIED
-                else:
-                    status = ElectorStatus.ACTIVE
-
-                # Section mapping
-                sec_no, sec_name = self._determine_section_for_card(fields["serial_number"], 0)
-
-                rec = VoterRecord(
-                    serial_number=fields.get("serial_number"),
-                    raw_serial_text=str(fields.get("serial_number")),
-                    has_hash_marker=fields.get("has_hash_marker", False),
-                    voter_id=fields.get("voter_id", ""),
-                    name=fields.get("name", ""),
-                    relationship_type=fields.get("relationship_type"),
-                    relative_name=fields.get("relative_name", ""),
-                    house_no=fields.get("house_no", ""),
-                    age=fields.get("age"),
-                    gender=fields.get("gender"),
-                    photo_status=fields.get("photo_status", "Available"),
-                    section_no=sec_no,
-                    section_name=sec_name,
-                    assembly_constituency=self.constituency,
-                    part_no=self.part_no,
-                    page_no=page_num,
-                    card_id=crop_res.card_id,
-                    status=status,
-                    record_type=RecordType.MOTHER_ROLL,
-                    deletion_reason_code=None,
-                    deletion_reason_desc=None,
-                    ocr_confidence=conf,
-                    extraction_tier=ExtractionTier.TIER_1.value,
-                    extraction_notes="",
+                self._notify(
+                    progress_callback,
+                    "CLASSIFYING_PAGES",
+                    int(5 + (pno / max(1, total_pages)) * 15),
+                    100,
+                    f"Classified page {pno}/{total_pages}: {ptype.value}",
                 )
 
-                # Checkpoint A validation
-                cp_a_valid, cp_a_reason = self.verifier.run_checkpoint_a_card(rec)
-                records.append(rec)
+            # Prepare lazy thread-safe 400 DPI page renderer for weak-card retries
+            page_400_cache: Dict[int, Image.Image] = {}
+            import threading
+            cache_lock = threading.Lock()
 
-        # -------------------------------------------------------------
-        # Checkpoint Validation & Export
-        # -------------------------------------------------------------
-        self._notify(progress_callback, "VALIDATING_DATASET", 92, 100, "Running cross-verification...")
-        validation_report = self.validator.validate_dataset(
-            records=records,
-            errors=errors,
-            page_card_counts=page_card_counts,
-            total_cards_detected=total_cards_detected
+            def make_400_getter(pno_target: int, d300_w: int, d300_h: int, card_meta_target: Dict[str, Any]):
+                def _get() -> CardCropResult:
+                    with cache_lock:
+                        if pno_target not in page_400_cache:
+                            i400, _ = proc.render_page(pno_target - 1, dpi=RENDER_DPI_RETRY)
+                            d400, _ = self.layout_detector.deskew_image(i400)
+                            page_400_cache[pno_target] = d400
+                        img400 = page_400_cache[pno_target]
+                    sx = img400.width / float(d300_w)
+                    sy = img400.height / float(d300_h)
+                    bx, by, bw, bh = card_meta_target["bbox"]
+                    meta400 = dict(card_meta_target)
+                    meta400["bbox"] = (int(bx * sx), int(by * sy), int(bw * sx), int(bh * sy))
+                    return self.card_detector.crop_card(img400, meta400)
+                return _get
+
+            # Stage 2 & 3: Zone OCR, Mark Detection & Retry across cards in parallel
+            work_items = []
+            for pno, ptype, d300, cards, crops_300 in page_jobs:
+                for cm, crop_300 in zip(cards, crops_300):
+                    getter_400 = make_400_getter(pno, d300.width, d300.height, cm)
+                    work_items.append((pno, ptype, cm, crop_300, getter_400))
+
+            total_items = len(work_items)
+            self._notify(progress_callback, "OCR_CARDS", 22, 100, f"Extracting {total_items} cards...")
+
+            extracted_pairs: List[Tuple[PageType, VoterRecord, Image.Image]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                future_map = {
+                    executor.submit(self._process_card, pno, ptype, cm, crop_300, getter_400): (pno, ptype, cm)
+                    for (pno, ptype, cm, crop_300, getter_400) in work_items
+                }
+                done_cnt = 0
+                for fut in concurrent.futures.as_completed(future_map):
+                    pno, ptype, cm = future_map[fut]
+                    rec, card_img = fut.result()
+                    extracted_pairs.append((ptype, rec, card_img))
+                    done_cnt += 1
+                    if done_cnt % 60 == 0 or done_cnt == total_items:
+                        pct = 22 + int((done_cnt / max(1, total_items)) * 65)
+                        self._notify(
+                            progress_callback,
+                            "OCR_CARDS",
+                            pct,
+                            100,
+                            f"Processed {done_cnt}/{total_items} voter cards...",
+                        )
+
+        # Sort deterministically by page, then card index
+        extracted_pairs.sort(key=lambda item: (item[1].page_no, item[1].card_index))
+
+        for ptype, rec, card_img in extracted_pairs:
+            card_images[rec.card_id] = card_img
+            if ptype == PageType.ADDITIONS:
+                addition_records.append(rec)
+            elif ptype == PageType.DELETIONS:
+                deletion_records.append(rec)
+            elif ptype == PageType.CORRECTIONS:
+                correction_records.append(rec)
+            else:
+                mother_records.append(rec)
+
+        # Apply supplements (additions, deletions, corrections) while never deleting rows
+        all_records, supplement_logs = self.status_detector.apply_supplements(
+            mother_records=mother_records,
+            addition_records=addition_records,
+            deletion_records=deletion_records,
+            correction_records=correction_records,
         )
 
-        self._notify(progress_callback, "EXPORTING_EXCEL", 96, 100, "Writing stylized Excel workbooks...")
-        voters_file = self.excel_exporter.export_voters(records, out_dir / "voters.xlsx")
-        errors_file = self.excel_exporter.export_extraction_errors(errors, out_dir / "extraction_errors.xlsx")
-        report_file = self.excel_exporter.export_validation_report(validation_report, out_dir / "validation_report.xlsx")
+        # Stage 4: Validate & Reconcile
+        self._notify(progress_callback, "VALIDATING", 90, 100, "Validating rows and reconciling against Summary...")
+        report = self.validator.validate_dataset(
+            records=all_records,
+            errors=[],
+            page_card_counts=page_card_counts,
+            total_cards_detected=total_cards_detected,
+            page_logs=page_logs,
+            summary_counts=summary_counts,
+            supplement_logs=supplement_logs,
+        )
 
-        self._notify(progress_callback, "COMPLETED", 100, 100, "Processing successfully completed!")
+        # Save review crop PNGs ONLY for flagged records if a directory was requested (e.g. Web Review UI)
+        if save_review_crops_dir is not None:
+            crops_dir = Path(save_review_crops_dir)
+            crops_dir.mkdir(parents=True, exist_ok=True)
+            for rec in all_records:
+                if rec.is_flagged and rec.card_id in card_images:
+                    cpath = crops_dir / f"{rec.card_id}.png"
+                    card_images[rec.card_id].save(str(cpath))
+                    rec.crop_image_path = str(cpath)
+
+        # Export unified workbook (Voters, Review with embedded card images, Summary)
+        self._notify(progress_callback, "EXPORTING", 95, 100, f"Writing workbook {xlsx_path.name}...")
+        saved_xlsx = self.excel_exporter.export_workbook(
+            records=all_records,
+            report=report,
+            output_path=xlsx_path,
+            card_images=card_images,
+        )
+
+        self._notify(progress_callback, "COMPLETED", 100, 100, f"Done ({report.verification_status})")
 
         return {
-            "is_valid": validation_report.closure_assertion_passed,
+            "verification_status": report.verification_status,
+            "is_valid": report.is_valid,
             "total_cards_detected": total_cards_detected,
-            "valid_records_count": len(records),
-            "errors_count": len(errors),
-            "records": records,
-            "errors": errors,
-            "validation_report": validation_report,
-            "output_files": {
-                "voters": voters_file,
-                "errors": errors_file,
-                "validation_report": report_file,
-            }
+            "valid_records_count": len(all_records),
+            "flagged_count": report.flagged_count,
+            "deleted_count": report.deleted_count,
+            "errors_count": 0,
+            "records": all_records,
+            "validation_report": report,
+            "output_file": saved_xlsx,
+            "output_files": {"workbook": saved_xlsx, "voters": saved_xlsx},
+            "card_images": card_images,
         }

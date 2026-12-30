@@ -1,14 +1,15 @@
-"""Unit tests for CrossVerifier Checkpoints A, B, and C."""
+"""Unit tests for CrossVerifier validation rules and reconciliation."""
 
 import unittest
-from src.config import GROUND_TRUTH_TOTALS, KNOWN_SECTIONS
 from src.cross_verifier import CrossVerifier
 from src.models import (
     ElectorStatus,
-    ExtractionError,
     GenderEnum,
-    GroundTruthSummary,
+    PageClassificationLog,
+    PageType,
+    RecordType,
     RelationshipEnum,
+    SummaryCounts,
     VoterRecord,
 )
 
@@ -16,95 +17,99 @@ from src.models import (
 class TestCrossVerifier(unittest.TestCase):
 
     def setUp(self):
-        self.verifier = CrossVerifier(
-            ground_truth=GroundTruthSummary(**GROUND_TRUTH_TOTALS),
-            known_sections=KNOWN_SECTIONS
-        )
+        self.verifier = CrossVerifier()
 
-    def test_checkpoint_a_valid_record(self):
-        rec = VoterRecord(
+    def test_validation_flags_all_required_rules(self):
+        r_ok = VoterRecord(
             serial_number=1,
             voter_id="WWB1222660",
             name="VENKATESH G",
-            gender=GenderEnum.MALE,
-            age=34,
+            father_name="GOPAL G",
             relationship_type=RelationshipEnum.FATHER,
             relative_name="GOPAL G",
+            house_no="01-23/A",
+            age=34,
+            gender=GenderEnum.MALE,
+            raw_gender_text="Male",
+            ocr_confidence=92.0,
+            labels_found={"name": True, "relation": True, "house_no": True, "age": True, "gender": True},
+            page_no=3,
+            card_index=1,
+            card_id="C1",
         )
-        is_valid, missing = self.verifier.run_checkpoint_a_card(rec)
-        self.assertTrue(is_valid)
-        self.assertEqual(len(missing), 0)
-
-    def test_checkpoint_a_invalid_record(self):
-        rec = VoterRecord(
-            serial_number=None,
-            voter_id="",
-            name="",
+        r_bad = VoterRecord(
+            serial_number=3,  # sequence break (skipped 2)
+            voter_id="0WB1222660",  # invalid format (leading zero)
+            name="RAMU 123",  # digits in name
+            relationship_type=RelationshipEnum.HUSBAND,
+            relative_name="SITA|",  # stray symbol
+            house_no="1-2",
+            age=15,  # < 18
             gender=None,
+            raw_gender_text="InvalidG",
+            ocr_confidence=50.0,
+            serial_mismatch=True,
+            page_no=3,
+            card_index=2,
+            card_id="C2",
         )
-        is_valid, missing = self.verifier.run_checkpoint_a_card(rec)
-        self.assertFalse(is_valid)
-        self.assertIn("serial_number", missing)
-        self.assertIn("voter_id", missing)
-        self.assertIn("name", missing)
-        self.assertIn("gender", missing)
+        self.verifier.validate_and_flag_records([r_ok, r_bad])
+        self.assertEqual(r_ok.status, ElectorStatus.OK)
+        self.assertEqual(r_ok.review_reason_text, "")
 
-    def test_checkpoint_b_duplicate_detection(self):
-        r1 = VoterRecord(
-            serial_number=1,
-            voter_id="WWB1222660",
-            name="VENKATESH G",
-            gender=GenderEnum.MALE,
-            section_name="1-Giddamakarajapuram 1",
-            page_no=3
+        self.assertEqual(r_bad.status, ElectorStatus.REVIEW)
+        reason = r_bad.review_reason_text
+        self.assertIn("not 3 letters + 7 digits", reason)
+        self.assertIn("Age out of range", reason)
+        self.assertIn("Unknown Gender", reason)
+        self.assertIn("Serial sequence break", reason)
+        self.assertIn("Name contains digits", reason)
+        self.assertIn("stray symbol", reason)
+        self.assertIn("Low OCR confidence", reason)
+        self.assertIn("Enlarged crop OCR mismatch on Serial No", reason)
+
+    def test_reconciliation_verified_and_not_verified(self):
+        recs = [
+            VoterRecord(
+                serial_number=1, voter_id="WWB0000001", name="A", father_name="FA",
+                relationship_type=RelationshipEnum.FATHER, relative_name="FA",
+                house_no="1-1", age=25, gender=GenderEnum.MALE, raw_gender_text="Male",
+                ocr_confidence=90.0, page_no=3, card_index=1, card_id="C1", record_type=RecordType.MOTHER_ROLL,
+            ),
+            VoterRecord(
+                serial_number=2, voter_id="WWB0000002", name="B",
+                relationship_type=RelationshipEnum.HUSBAND, relative_name="HB",
+                house_no="1-2", age=30, gender=GenderEnum.FEMALE, raw_gender_text="Female",
+                status=ElectorStatus.DELETED,
+                ocr_confidence=90.0, page_no=3, card_index=2, card_id="C2", record_type=RecordType.MOTHER_ROLL,
+            ),
+            VoterRecord(
+                serial_number=3, voter_id="WWB0000003", name="C", father_name="FC",
+                relationship_type=RelationshipEnum.FATHER, relative_name="FC",
+                house_no="1-3", age=22, gender=GenderEnum.THIRD_GENDER, raw_gender_text="Third Gender",
+                ocr_confidence=90.0, page_no=4, card_index=1, card_id="C3", record_type=RecordType.SUPPLEMENT_ADDITION,
+            ),
+        ]
+        summary = SummaryCounts(
+            mother_male=1, mother_female=1, mother_third=0, mother_total=2,
+            additions_male=0, additions_female=0, additions_third=1, additions_total=1,
+            deletions_male=0, deletions_female=1, deletions_third=0, deletions_total=1,
+            gender_diff_total=0,
+            net_male=1, net_female=0, net_third=1, net_total=2,
         )
-        r2 = VoterRecord(
-            serial_number=1,  # duplicate serial
-            voter_id="WWB1222660",  # duplicate epic
-            name="VENKATESH G",
-            gender=GenderEnum.MALE,
-            section_name="1-Giddamakarajapuram 1",
-            page_no=3
-        )
-        cp_b = self.verifier.run_checkpoint_b_page_and_section([r1, r2], page_card_counts={3: 2})
-        self.assertFalse(cp_b.passed)
-        self.assertEqual(cp_b.metrics["duplicate_serials_count"], 1)
-        self.assertEqual(cp_b.metrics["duplicate_epics_count"], 1)
+        plogs = [
+            PageClassificationLog(page_no=3, page_type=PageType.VOTER_GRID, card_count=2),
+            PageClassificationLog(page_no=4, page_type=PageType.ADDITIONS, card_count=1),
+            PageClassificationLog(page_no=5, page_type=PageType.SUMMARY, card_count=0),
+        ]
+        rep_ok = self.verifier.reconcile(recs, {3: 2, 4: 1}, 3, plogs, summary)
+        self.assertEqual(rep_ok.verification_status, "VERIFIED")
+        self.assertTrue(rep_ok.is_valid)
 
-    def test_checkpoint_c_ground_truth_match(self):
-        # Construct exact 1139 records matching ground truth
-        records = []
-        for i in range(1, 1140):
-            # 553 males (1..553), 586 females (554..1139)
-            gender = GenderEnum.MALE if i <= 553 else GenderEnum.FEMALE
-            has_hash = (i == 547)
-            status = ElectorStatus.MODIFIED if has_hash else ElectorStatus.ACTIVE
-            records.append(VoterRecord(
-                serial_number=i,
-                voter_id=f"WWB{i:07d}",
-                name=f"VOTER {i}",
-                gender=gender,
-                has_hash_marker=has_hash,
-                status=status,
-                section_name="1-Giddamakarajapuram 1",
-                page_no=3 + (i // 30)
-            ))
-
-        report, cp_c = self.verifier.run_checkpoint_c_ground_truth(
-            records=records,
-            errors=[],
-            total_cards_detected=1139
-        )
-
-        self.assertTrue(report.is_valid)
-        self.assertTrue(report.closure_assertion_passed)
-        self.assertTrue(report.match_results["total_electors"])
-        self.assertTrue(report.match_results["male"])
-        self.assertTrue(report.match_results["female"])
-        self.assertTrue(report.match_results["third_gender"])
-        self.assertTrue(report.match_results["modifications"])
-        self.assertTrue(report.match_results["additions"])
-        self.assertTrue(report.match_results["deletions"])
+        # Break page closure on page 3 (detected 3, written 2) -> NOT VERIFIED & lists page 3
+        rep_fail = self.verifier.reconcile(recs, {3: 3, 4: 1}, 4, plogs, summary)
+        self.assertEqual(rep_fail.verification_status, "NOT VERIFIED")
+        self.assertIn(3, rep_fail.pages_involved)
 
 
 if __name__ == "__main__":

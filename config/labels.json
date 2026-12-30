@@ -1,0 +1,27 @@
+{
+  "roll_language": "eng",
+  "ocr_languages": "eng",
+  "labels": {
+    "name": ["Name", "Elector's Name", "Electors Name"],
+    "father": ["Fathers Name", "Father's Name", "Father Name"],
+    "husband": ["Husbands Name", "Husband's Name", "Husband Name"],
+    "mother": ["Mothers Name", "Mother's Name", "Mother Name"],
+    "other": ["Others", "Other's Name", "Others Name", "Other", "Guardian's Name", "Guardian Name"],
+    "house_no": ["House Number", "House No", "Door No", "H No", "H.No", "HNO"],
+    "age": ["Age"],
+    "gender": ["Gender", "Sex"]
+  },
+  "known_genders": {
+    "Male": ["Male"],
+    "Female": ["Female"],
+    "Third Gender": ["Third Gender"]
+  },
+  "deletion_codes": {
+    "E": "Expired",
+    "S": "Shifted/Change of Residence",
+    "R": "Duplicate",
+    "M": "Missing",
+    "Q": "Disqualified"
+  },
+  "modification_marker": "#"
+}

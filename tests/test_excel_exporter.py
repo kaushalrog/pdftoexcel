@@ -1,17 +1,21 @@
-"""Unit tests for ExcelExporter."""
+"""Unit tests for ExcelExporter unified 3-sheet workbook (Voters, Review, Summary)."""
 
 import tempfile
 import unittest
 from pathlib import Path
 import openpyxl
-from src.excel_exporter import ExcelExporter
+from PIL import Image
+
+from src.cross_verifier import CrossVerifier
+from src.excel_exporter import ExcelExporter, VOTERS_HEADERS
 from src.models import (
     ElectorStatus,
-    ExtractionError,
     GenderEnum,
-    GroundTruthSummary,
+    PageClassificationLog,
+    PageType,
+    RecordType,
     RelationshipEnum,
-    ValidationReport,
+    SummaryCounts,
     VoterRecord,
 )
 
@@ -26,116 +30,78 @@ class TestExcelExporter(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_export_voters_file(self):
+    def test_export_three_sheets_with_text_formats_and_review_image(self):
         records = [
             VoterRecord(
                 serial_number=1,
                 voter_id="WWB1222660",
                 name="VENKATESH G",
+                father_name="GOPAL G",
                 relationship_type=RelationshipEnum.FATHER,
                 relative_name="GOPAL G",
-                house_no="1-23/A",
+                house_no="001-23/A",
                 age=34,
                 gender=GenderEnum.MALE,
-                photo_status="Available",
-                section_no=1,
-                section_name="1-Giddamakarajapuram 1",
-                assembly_constituency="171-GANGADHARA NELLORE (SC)",
-                part_no="152",
+                raw_gender_text="Male",
+                status=ElectorStatus.OK,
                 page_no=3,
-                card_id="P03_R00_C00",
-                status=ElectorStatus.ACTIVE,
-            )
-        ]
-        out_file = self.tmp_path / "voters.xlsx"
-        self.exporter.export_voters(records, out_file)
-        self.assertTrue(out_file.exists())
-
-        wb = openpyxl.load_workbook(str(out_file))
-        ws = wb["Electoral Roll"]
-        
-        # Verify exact 11 columns in order
-        expected_headers = [
-            "Serial Number",
-            "Part Number",
-            "Village/Section Name",
-            "Voter ID",
-            "Name",
-            "Relation",
-            "House Number",
-            "Age",
-            "Gender",
-            "Status",
-            "Photo Available"
-        ]
-        for col_idx, expected_h in enumerate(expected_headers, start=1):
-            self.assertEqual(ws.cell(row=1, column=col_idx).value, expected_h)
-
-        # Row 2 values
-        self.assertEqual(ws.cell(row=2, column=1).value, 1)
-        self.assertEqual(ws.cell(row=2, column=2).value, "152")
-        self.assertEqual(ws.cell(row=2, column=3).value, "1-Giddamakarajapuram 1")
-        self.assertEqual(ws.cell(row=2, column=4).value, "WWB1222660")
-        self.assertEqual(ws.cell(row=2, column=5).value, "VENKATESH G")
-        self.assertEqual(ws.cell(row=2, column=6).value, "GOPAL G (Father)")
-        self.assertEqual(ws.cell(row=2, column=7).value, "1-23/A")
-        self.assertEqual(ws.cell(row=2, column=8).value, 34)
-        self.assertEqual(ws.cell(row=2, column=9).value, "Male")
-        self.assertEqual(ws.cell(row=2, column=10).value, "Active")
-        self.assertEqual(ws.cell(row=2, column=11).value, "Available")
-
-    def test_export_from_dict_list(self):
-        records_dict = [
-            {
-                "serial_number": 2,
-                "part_number": "152",
-                "village_section_name": "1-Giddamakarajapuram 1",
-                "voter_id": "WWB1222678",
-                "name": "JAYARAMA",
-                "relation": "Ramamoorthi (Husband)",
-                "house_number": "1-1",
-                "age": 61,
-                "gender": "Female",
-                "status": "Active",
-                "photo_available": "Available"
-            }
-        ]
-        out_file = self.tmp_path / "voters_edited.xlsx"
-        self.exporter.export_from_dict_list(records_dict, out_file)
-        self.assertTrue(out_file.exists())
-
-        wb = openpyxl.load_workbook(str(out_file))
-        ws = wb["Electoral Roll"]
-        self.assertEqual(ws.cell(row=2, column=1).value, 2)
-        self.assertEqual(ws.cell(row=2, column=5).value, "JAYARAMA")
-
-    def test_export_validation_report_file(self):
-        report = ValidationReport(
-            closure_assertion_passed=True,
-            checkpoint_a_passed=True,
-            checkpoint_b_passed=True,
-            checkpoint_c_passed=True,
-            total_cards_detected=1139,
-            valid_records_count=1139,
-            quarantined_errors_count=0,
-            expected_totals=GroundTruthSummary(
-                starting_serial=1,
-                ending_serial=1139,
-                total_electors=1139,
-                male_count=553,
-                female_count=586,
-                third_gender_count=0,
-                additions_count=0,
-                deletions_count=0,
-                modifications_count=1,
+                card_index=1,
+                card_id="P003_C01",
+                ocr_confidence=95.0,
             ),
-            extracted_totals={"total_electors": 1139},
-            match_results={"total_electors_match": True},
-            section_breakdown=[],
+            VoterRecord(
+                serial_number=2,
+                voter_id="0WB9999999",
+                name="LAKSHMI",
+                father_name="",
+                relationship_type=RelationshipEnum.HUSBAND,
+                relative_name="RAJU",
+                house_no="002",
+                age=40,
+                gender=GenderEnum.FEMALE,
+                raw_gender_text="Female",
+                status=ElectorStatus.REVIEW,
+                review_reasons=["EPIC '0WB9999999' is not 3 letters + 7 digits"],
+                page_no=3,
+                card_index=2,
+                card_id="P003_C02",
+                ocr_confidence=85.0,
+            ),
+        ]
+        summary = SummaryCounts(
+            mother_male=1, mother_female=1, mother_third=0, mother_total=2,
+            additions_total=0, deletions_total=0, gender_diff_total=0,
+            net_male=1, net_female=1, net_third=0, net_total=2,
         )
-        out_file = self.tmp_path / "validation_report.xlsx"
-        self.exporter.export_validation_report(report, out_file)
-        self.assertTrue(out_file.exists())
+        plogs = [PageClassificationLog(page_no=3, page_type=PageType.VOTER_GRID, card_count=2)]
+        rep = CrossVerifier().reconcile(records, {3: 2}, 2, plogs, summary)
+
+        card_img = Image.new("RGB", (300, 120), color=(240, 240, 240))
+        out_file = self.tmp_path / "roll.xlsx"
+        self.exporter.export_workbook(records, rep, out_file, card_images={"P003_C02": card_img})
+
+        wb = openpyxl.load_workbook(str(out_file))
+        self.assertEqual(wb.sheetnames, ["Voters", "Review", "Summary"])
+
+        ws_v = wb["Voters"]
+        for idx, hdr in enumerate(VOTERS_HEADERS, start=1):
+            self.assertEqual(ws_v.cell(1, idx).value, hdr)
+
+        # Text columns (Voter ID = col 2, House No = col 5) must preserve leading zeros & '@' format
+        self.assertEqual(ws_v.cell(2, 5).value, "001-23/A")
+        self.assertEqual(ws_v.cell(2, 5).number_format, "@")
+        self.assertEqual(ws_v.cell(2, 2).number_format, "@")
+        # Row 3 Husband relation -> Father Name must be blank while Relation Name is RAJU
+        self.assertEqual(ws_v.cell(3, 4).value or "", "")
+        self.assertEqual(ws_v.cell(3, 8).value, "Husband")
+        self.assertEqual(ws_v.cell(3, 9).value, "RAJU")
+
+        ws_r = wb["Review"]
+        self.assertEqual(ws_r.max_row, 2)  # Header + 1 flagged row
+        self.assertEqual(len(ws_r._images), 1)  # Embedded card image
+
+        ws_s = wb["Summary"]
+        self.assertEqual(ws_s.cell(1, 2).value, "VERIFIED")
 
 
 if __name__ == "__main__":
