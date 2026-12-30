@@ -1,26 +1,27 @@
-"""FastAPI Backend Server for Electoral Roll PDF-to-Excel Web Application."""
+"""FastAPI Backend Server for Electoral Roll Review Screen and Batch Processing."""
 
 import io
-import os
-import shutil
 import threading
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile, Body
+from typing import Any, Dict, List
+import openpyxl
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.config import DEFAULT_CONSTITUENCY, DEFAULT_PART_NO, OUTPUT_DIR
-from src.excel_exporter import ExcelExporter
-from src.models import ProgressUpdate
+from src.models import (
+    ElectorStatus,
+    GenderEnum,
+    ProgressUpdate,
+    RelationshipEnum,
+    VoterRecord,
+)
 from src.pipeline import ElectoralRollPipeline
 
-# Application setup
-app = FastAPI(title="Electoral Roll PDF to Excel Studio", version="1.0.0")
+app = FastAPI(title="Electoral Roll PDF to Excel Studio", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -39,161 +40,241 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-# In-memory job state store
 jobs_db: Dict[str, Dict[str, Any]] = {}
-excel_exporter = ExcelExporter()
+batches_db: Dict[str, Dict[str, Any]] = {}
+pipeline_instance = ElectoralRollPipeline()
 
 
-def run_pipeline_worker(
-    job_id: str,
-    pdf_path: Path,
-    output_dir: Path,
-    constituency: str = DEFAULT_CONSTITUENCY,
-    part_no: str = DEFAULT_PART_NO
-):
-    """Background worker executing the ElectoralRollPipeline."""
+def _record_to_ui_dict(r: VoterRecord) -> Dict[str, Any]:
+    rel_type = r.relationship_type.value if r.relationship_type else ""
+    rel_name = r.relative_name or ""
+    father_name = rel_name if rel_type == "Father" else ""
+    return {
+        "serial_no": r.serial_number if r.serial_number is not None else r.raw_serial_text,
+        "voter_id": r.voter_id or "",
+        "name": r.name or "",
+        "father_name": father_name,
+        "house_no": r.house_no or "",
+        "age": r.age if r.age is not None else r.raw_age_text,
+        "gender": r.raw_gender_text or (r.gender.value if r.gender else ""),
+        "relation_type": rel_type,
+        "relation_name": rel_name,
+        "status": r.status.value,
+        "review_reason": r.review_reason_text,
+        "page": r.page_no,
+        "card": r.card_index,
+        "card_id": r.card_id,
+        "is_flagged": r.is_flagged,
+        "has_image": bool(r.crop_image_path and Path(r.crop_image_path).exists()),
+    }
+
+
+def _run_job(job_id: str):
+    job = jobs_db[job_id]
+    pdf_path = Path(job["pdf_path"])
+    output_dir = Path(job["output_dir"])
+    crops_dir = output_dir / "crops"
+
     def progress_callback(update: ProgressUpdate):
-        if job_id in jobs_db:
-            jobs_db[job_id]["progress"] = {
-                "stage": update.stage,
-                "current": update.current,
-                "total": update.total,
-                "percentage": update.percentage,
-                "message": update.message,
-            }
+        job["progress"] = {
+            "stage": update.stage,
+            "current": update.current,
+            "total": update.total,
+            "percentage": update.percentage,
+            "message": update.message,
+        }
 
     try:
-        pipeline = ElectoralRollPipeline(
-            constituency=constituency,
-            part_no=part_no
-        )
-        res = pipeline.run(
+        job["status"] = "processing"
+        res = pipeline_instance.run(
             pdf_path=pdf_path,
             output_dir=output_dir,
-            progress_callback=progress_callback
+            save_review_crops_dir=crops_dir,
+            progress_callback=progress_callback,
         )
 
-        # Full records list for UI verification & inline editing
-        records_data = []
-        for r in res["records"]:
-            # Format relation
-            rel_str = r.relative_name or ""
-            if r.relationship_type:
-                rel_str = f"{r.relative_name} ({r.relationship_type.value})" if r.relative_name else r.relationship_type.value
-
-            records_data.append({
-                "serial_number": r.serial_number,
-                "part_number": r.part_no or part_no,
-                "village_section_name": r.section_name or f"Section {r.section_no}",
-                "voter_id": r.voter_id,
-                "name": r.name,
-                "relation": rel_str,
-                "house_number": r.house_no,
-                "age": r.age,
-                "gender": r.gender.value if r.gender else "",
-                "status": r.status.value if r.status else "Active",
-                "photo_available": "Available" if (r.photo_status and "not" not in r.photo_status.lower() and "del" not in r.photo_status.lower()) else "Not Available",
-                "card_id": r.card_id,
-                "has_flags": not r.name or not r.voter_id or r.serial_number is None,
-            })
+        # Also save crop PNGs for any non-flagged cards if needed? Keeping flagged + deleted is fast,
+        # or save all cards so clicking any row in Review UI shows its card image immediately!
+        for rec in res["records"]:
+            if not rec.crop_image_path and rec.card_id in res["card_images"]:
+                cpath = crops_dir / f"{rec.card_id}.png"
+                cpath.parent.mkdir(parents=True, exist_ok=True)
+                res["card_images"][rec.card_id].save(str(cpath))
+                rec.crop_image_path = str(cpath)
 
         rep = res["validation_report"]
-        jobs_db[job_id]["status"] = "completed"
-        jobs_db[job_id]["progress"]["percentage"] = 100.0
-        jobs_db[job_id]["progress"]["stage"] = "COMPLETED"
-        jobs_db[job_id]["progress"]["message"] = "Processing successfully completed!"
-        jobs_db[job_id]["result"] = {
-            "is_valid": res["is_valid"],
+        ui_records = [_record_to_ui_dict(r) for r in res["records"]]
+
+        job["status"] = "completed"
+        job["progress"] = {
+            "stage": "COMPLETED",
+            "current": 100,
+            "total": 100,
+            "percentage": 100.0,
+            "message": f"Completed ({rep.verification_status})",
+        }
+        job["pipeline_report"] = rep
+        job["pipeline_records"] = res["records"]
+        job["result"] = {
+            "verification_status": rep.verification_status,
+            "is_valid": rep.is_valid,
+            "pages_involved": rep.pages_involved,
             "total_cards_detected": res["total_cards_detected"],
             "valid_records_count": res["valid_records_count"],
-            "errors_count": res["errors_count"],
-            "closure_assertion_passed": rep.closure_assertion_passed,
-            "expected_totals": rep.expected_totals.model_dump(),
+            "flagged_count": res["flagged_count"],
+            "deleted_count": res["deleted_count"],
             "extracted_totals": rep.extracted_totals,
+            "summary_counts": rep.summary_counts.model_dump() if rep.summary_counts else None,
             "match_results": rep.match_results,
-            "section_breakdown": rep.section_breakdown,
-            "records": records_data,
-            "output_files": {
-                "voters": str(res["output_files"]["voters"]),
-                "errors": str(res["output_files"]["errors"]),
-                "validation_report": str(res["output_files"]["validation_report"]),
-            }
+            "checkpoints": [cp.model_dump() for cp in rep.checkpoints],
+            "page_logs": [pl.model_dump() for pl in rep.page_logs],
+            "records": ui_records,
+            "output_file": str(res["output_file"]),
         }
     except Exception as e:
         import traceback
         traceback.print_exc()
-        jobs_db[job_id]["status"] = "failed"
-        jobs_db[job_id]["error"] = str(e)
-        jobs_db[job_id]["progress"]["message"] = f"Extraction failed: {str(e)}"
+        job["status"] = "failed"
+        job["error"] = str(e)
+        job["progress"]["stage"] = "FAILED"
+        job["progress"]["message"] = f"Extraction failed: {e}"
 
 
-@app.post("/api/convert")
-async def start_conversion(
-    file: UploadFile = File(...),
-    constituency: str = Form(DEFAULT_CONSTITUENCY),
-    part_no: str = Form(DEFAULT_PART_NO),
-):
-    """Upload PDF and start high-speed extraction job."""
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+def _run_batch_worker(batch_id: str, job_ids: List[str]):
+    for jid in job_ids:
+        _run_job(jid)
+    batches_db[batch_id]["status"] = "completed"
 
+
+def _create_job_entry(filename: str, content: bytes) -> str:
     job_id = str(uuid.uuid4())[:8]
     job_upload_dir = UPLOADS_DIR / job_id
     job_output_dir = JOBS_DIR / job_id
     job_upload_dir.mkdir(parents=True, exist_ok=True)
     job_output_dir.mkdir(parents=True, exist_ok=True)
 
-    dest_pdf = job_upload_dir / file.filename
+    dest_pdf = job_upload_dir / filename
     with open(dest_pdf, "wb") as f:
-        content = await file.read()
         f.write(content)
 
     jobs_db[job_id] = {
         "job_id": job_id,
-        "filename": file.filename,
+        "filename": filename,
         "file_size": len(content),
-        "status": "processing",
+        "status": "queued",
         "progress": {
-            "stage": "INITIALIZING",
+            "stage": "QUEUED",
             "current": 0,
             "total": 100,
             "percentage": 0.0,
-            "message": "Initializing extraction worker...",
+            "message": "Queued for extraction...",
         },
-        "constituency": constituency,
-        "part_no": part_no,
         "result": None,
         "error": None,
         "pdf_path": str(dest_pdf),
         "output_dir": str(job_output_dir),
     }
+    return job_id
 
-    # Start multi-threaded worker thread
-    thread = threading.Thread(
-        target=run_pipeline_worker,
-        args=(job_id, dest_pdf, job_output_dir, constituency, part_no),
-        daemon=True
-    )
+
+@app.post("/api/convert")
+async def start_conversion(file: UploadFile = File(...)):
+    """Upload a single Electoral Roll PDF and start extraction."""
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+    content = await file.read()
+    job_id = _create_job_entry(file.filename, content)
+
+    thread = threading.Thread(target=_run_job, args=(job_id,), daemon=True)
     thread.start()
 
-    return JSONResponse({
-        "job_id": job_id,
-        "filename": file.filename,
-        "status": "processing"
-    })
+    return JSONResponse({"job_id": job_id, "filename": file.filename, "status": "queued"})
+
+
+@app.post("/api/convert-batch")
+async def start_batch_conversion(files: List[UploadFile] = File(...)):
+    """Upload multiple Electoral Roll PDFs and process them sequentially as a batch."""
+    if not files:
+        raise HTTPException(status_code=400, detail="No PDF files uploaded.")
+    job_ids: List[str] = []
+    for f in files:
+        if not f.filename.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail=f"Unsupported file (PDF required): {f.filename}")
+        content = await f.read()
+        job_ids.append(_create_job_entry(f.filename, content))
+
+    batch_id = str(uuid.uuid4())[:8]
+    batches_db[batch_id] = {
+        "batch_id": batch_id,
+        "status": "processing",
+        "job_ids": job_ids,
+    }
+
+    thread = threading.Thread(target=_run_batch_worker, args=(batch_id, job_ids), daemon=True)
+    thread.start()
+
+    return JSONResponse({"batch_id": batch_id, "job_ids": job_ids, "status": "processing"})
 
 
 @app.get("/api/status/{job_id}")
 async def get_job_status(job_id: str):
-    """Poll job extraction status, progress, metrics, and complete data records."""
+    """Return status, progress, reconciliation report, and extracted rows for a job."""
     if job_id not in jobs_db:
         raise HTTPException(status_code=404, detail="Job ID not found.")
-    return JSONResponse(jobs_db[job_id])
+    job = jobs_db[job_id]
+    payload = {
+        k: v for k, v in job.items()
+        if k not in ("pipeline_report", "pipeline_records", "pdf_path", "output_dir")
+    }
+    return JSONResponse(payload)
+
+
+@app.get("/api/batch/{batch_id}")
+async def get_batch_status(batch_id: str):
+    """Return batch status and per-file summaries."""
+    if batch_id not in batches_db:
+        raise HTTPException(status_code=404, detail="Batch ID not found.")
+    batch = batches_db[batch_id]
+    items = []
+    all_done = True
+    for jid in batch["job_ids"]:
+        j = jobs_db[jid]
+        if j["status"] in ("queued", "processing"):
+            all_done = False
+        res = j.get("result") or {}
+        items.append({
+            "job_id": jid,
+            "filename": j["filename"],
+            "status": j["status"],
+            "progress": j["progress"],
+            "verification_status": res.get("verification_status"),
+            "valid_records_count": res.get("valid_records_count", 0),
+            "flagged_count": res.get("flagged_count", 0),
+            "deleted_count": res.get("deleted_count", 0),
+            "error": j.get("error"),
+        })
+    return JSONResponse({
+        "batch_id": batch_id,
+        "status": "completed" if all_done else "processing",
+        "items": items,
+    })
+
+
+@app.get("/api/card-image/{job_id}/{card_id}")
+async def get_card_image(job_id: str, card_id: str):
+    """Serve the cropped PNG image of a specific voter card for side-by-side manual review."""
+    if job_id not in jobs_db:
+        raise HTTPException(status_code=404, detail="Job ID not found.")
+    crops_dir = Path(jobs_db[job_id]["output_dir"]) / "crops"
+    img_path = crops_dir / f"{card_id}.png"
+    if not img_path.exists():
+        raise HTTPException(status_code=404, detail="Card image not found.")
+    return FileResponse(img_path, media_type="image/png")
 
 
 @app.post("/api/save-edited/{job_id}")
 async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
-    """Save manual edits from the UI table and regenerate voters.xlsx."""
+    """Save manual Review Screen edits and regenerate the unified 3-sheet Excel workbook."""
     if job_id not in jobs_db:
         raise HTTPException(status_code=404, detail="Job ID not found.")
 
@@ -201,63 +282,147 @@ async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
     if job["status"] != "completed" or not job.get("result"):
         raise HTTPException(status_code=400, detail="Job is not completed.")
 
-    records = payload.get("records", [])
-    if not records:
+    edited_rows = payload.get("records", [])
+    if not edited_rows:
         raise HTTPException(status_code=400, detail="No records provided.")
 
-    voters_path = Path(job["result"]["output_files"]["voters"])
-    excel_exporter.export_from_dict_list(records, voters_path)
+    # Update VoterRecord objects in place so reconciliation & 3-sheet export stay consistent
+    existing_by_id = {r.card_id: r for r in job.get("pipeline_records", [])}
+    updated_records: List[VoterRecord] = []
 
-    # Update in-memory records
-    job["result"]["records"] = records
+    rel_map = {e.value.lower(): e for e in RelationshipEnum}
+    gender_map = {e.value.lower(): e for e in GenderEnum}
+
+    for row in edited_rows:
+        cid = row.get("card_id", "")
+        rec = existing_by_id.get(cid)
+        if rec is None:
+            rec = VoterRecord(card_id=cid, page_no=int(row.get("page") or 0), card_index=int(row.get("card") or 0))
+
+        raw_ser = str(row.get("serial_no") or "").strip()
+        rec.raw_serial_text = raw_ser
+        rec.serial_number = int(raw_ser) if raw_ser.isdigit() else None
+        rec.voter_id = str(row.get("voter_id") or "").strip()
+        rec.name = str(row.get("name") or "").strip()
+        rec.house_no = str(row.get("house_no") or "").strip()
+
+        raw_age = str(row.get("age") or "").strip()
+        rec.raw_age_text = raw_age
+        rec.age = int(raw_age) if raw_age.isdigit() else None
+
+        raw_gender = str(row.get("gender") or "").strip()
+        rec.raw_gender_text = raw_gender
+        rec.gender = gender_map.get(raw_gender.lower())
+
+        raw_rtype = str(row.get("relation_type") or "").strip()
+        rec.relationship_type = rel_map.get(raw_rtype.lower())
+        rec.relative_name = str(row.get("relation_name") or "").strip()
+        rec.father_name = rec.relative_name if rec.relationship_type == RelationshipEnum.FATHER else ""
+
+        st_str = str(row.get("status") or "OK").strip().upper()
+        if st_str in ("OK", "REVIEW", "DELETED"):
+            rec.status = ElectorStatus(st_str)
+        rec.review_reasons = [s.strip() for s in str(row.get("review_reason") or "").split(";") if s.strip()] if rec.status != ElectorStatus.OK else []
+        updated_records.append(rec)
+
+    # Re-run reconciliation (preserving existing page_logs, summary_counts, supplement_logs)
+    orig_rep = job["pipeline_report"]
+    page_counts: Dict[int, int] = {}
+    for pl in orig_rep.page_logs:
+        if pl.card_count > 0:
+            page_counts[pl.page_no] = pl.card_count
+
+    new_rep = pipeline_instance.validator.verifier.reconcile(
+        records=updated_records,
+        page_card_counts=page_counts,
+        total_cards_detected=orig_rep.total_cards_detected,
+        page_logs=orig_rep.page_logs,
+        summary_counts=orig_rep.summary_counts,
+        supplement_logs=orig_rep.supplement_logs,
+    )
+
+    xlsx_path = Path(job["result"]["output_file"])
+    pipeline_instance.excel_exporter.export_workbook(
+        records=updated_records,
+        report=new_rep,
+        output_path=xlsx_path,
+    )
+
+    job["pipeline_records"] = updated_records
+    job["pipeline_report"] = new_rep
+    job["result"]["records"] = [_record_to_ui_dict(r) for r in updated_records]
+    job["result"]["verification_status"] = new_rep.verification_status
+    job["result"]["flagged_count"] = new_rep.flagged_count
+    job["result"]["deleted_count"] = new_rep.deleted_count
+    job["result"]["extracted_totals"] = new_rep.extracted_totals
+    job["result"]["match_results"] = new_rep.match_results
+    job["result"]["checkpoints"] = [cp.model_dump() for cp in new_rep.checkpoints]
+    job["result"]["pages_involved"] = new_rep.pages_involved
 
     return JSONResponse({
         "success": True,
-        "message": f"Successfully updated and exported {len(records)} records.",
-        "download_url": f"/api/download/{job_id}/voters"
+        "verification_status": new_rep.verification_status,
+        "message": f"Saved {len(updated_records)} rows ({new_rep.verification_status}).",
+        "download_url": f"/api/download/{job_id}/voters",
     })
 
 
 @app.get("/api/download/{job_id}/{file_type}")
 async def download_file(job_id: str, file_type: str):
-    """Download generated Excel workbooks (voters, errors, report, or zip bundle)."""
+    """Download the unified 3-sheet Excel workbook or ZIP bundle."""
     if job_id not in jobs_db:
         raise HTTPException(status_code=404, detail="Job ID not found.")
 
     job = jobs_db[job_id]
-    if job["status"] != "completed" or not job["result"]:
+    if job["status"] != "completed" or not job.get("result"):
         raise HTTPException(status_code=400, detail="Job is not completed yet.")
 
-    out_files = job["result"]["output_files"]
+    xlsx_path = Path(job["result"]["output_file"])
+    if not xlsx_path.exists():
+        raise HTTPException(status_code=404, detail="Generated workbook not found.")
 
-    if file_type == "voters":
-        p = Path(out_files["voters"])
-        return FileResponse(p, filename="voters.xlsx", media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    elif file_type == "errors":
-        p = Path(out_files["errors"])
-        return FileResponse(p, filename="extraction_errors.xlsx", media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    elif file_type == "report":
-        p = Path(out_files["validation_report"])
-        return FileResponse(p, filename="validation_report.xlsx", media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    if file_type in ("voters", "workbook"):
+        return FileResponse(
+            xlsx_path,
+            filename=xlsx_path.name,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
     elif file_type == "bundle":
         zip_buffer = io.BytesIO()
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            for fname, fpath in out_files.items():
-                p = Path(fpath)
-                if p.exists():
-                    zip_file.write(p, arcname=p.name)
-
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(xlsx_path, arcname=xlsx_path.name)
         zip_buffer.seek(0)
         return StreamingResponse(
             zip_buffer,
             media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="electoral_roll_{job_id}_export.zip"'}
+            headers={"Content-Disposition": f'attachment; filename="{xlsx_path.stem}_export.zip"'},
         )
     else:
         raise HTTPException(status_code=400, detail=f"Invalid file_type: {file_type}")
 
 
-# Serve static files and UI
+@app.get("/api/batch-download/{batch_id}")
+async def download_batch_zip(batch_id: str):
+    """Download all generated workbooks in a batch as a single ZIP archive."""
+    if batch_id not in batches_db:
+        raise HTTPException(status_code=404, detail="Batch ID not found.")
+    batch = batches_db[batch_id]
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for jid in batch["job_ids"]:
+            j = jobs_db.get(jid)
+            if j and j.get("status") == "completed" and j.get("result"):
+                p = Path(j["result"]["output_file"])
+                if p.exists():
+                    zf.write(p, arcname=p.name)
+    zip_buffer.seek(0)
+    return StreamingResponse(
+        zip_buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="batch_{batch_id}_workbooks.zip"'},
+    )
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
