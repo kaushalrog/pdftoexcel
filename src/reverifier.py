@@ -116,19 +116,28 @@ class Step2Reverifier:
             return True, ""
         return True, ""
 
-    def _ocr_card_400_variants(self, crop400: CardCropResult, has_stamp: bool) -> Dict[str, Any]:
-        """Run two distinct 400 DPI preprocessing variants (+ watermark removed / PaddleOCR) on a card."""
+    def _ocr_card_400_variants(
+        self,
+        crop400: CardCropResult,
+        has_stamp: bool,
+        step1_vals: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Run two distinct 400 DPI preprocessing variants (+ neural RapidOCR/PaddleOCR when needed)."""
         # Serial variants (digits only)
-        sg_img = self.ocr_engine.preprocess_400_gray(crop400.serial_image)
-        sa_img = self.ocr_engine.preprocess_400_adaptive(crop400.serial_image)
+        sg_img = self.ocr_engine.preprocess_400_gray(crop400.serial_image, min_height=120)
+        sa_img = self.ocr_engine.preprocess_400_adaptive(crop400.serial_image, min_height=120)
         s_gray, _ = self.ocr_engine.ocr_tesseract(sg_img, psm=7, whitelist="0123456789", lang="eng")
+        if not s_gray:
+            s_gray, _ = self.ocr_engine.ocr_tesseract(sg_img, psm=6, whitelist="0123456789", lang="eng")
         s_adapt, _ = self.ocr_engine.ocr_tesseract(sa_img, psm=7, whitelist="0123456789", lang="eng")
+        if not s_adapt:
+            s_adapt, _ = self.ocr_engine.ocr_tesseract(sa_img, psm=6, whitelist="0123456789", lang="eng")
         s_gray = "".join(c for c in s_gray if c.isdigit())
         s_adapt = "".join(c for c in s_adapt if c.isdigit())
 
-        # EPIC variants (2x single-line A-Z0-9/)
-        eg_img = self.ocr_engine.preprocess_400_gray(self.ocr_engine.enlarge_image(crop400.epic_image, 1.5))
-        ea_img = self.ocr_engine.preprocess_400_adaptive(self.ocr_engine.enlarge_image(crop400.epic_image, 1.5))
+        # EPIC variants (single-line A-Z0-9/, avoid over-enlargement on 400 DPI crops)
+        eg_img = self.ocr_engine.preprocess_400_gray(crop400.epic_image)
+        ea_img = self.ocr_engine.preprocess_400_adaptive(crop400.epic_image)
         e_gray, _ = self.ocr_engine.ocr_tesseract(eg_img, psm=7, whitelist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/", lang="eng")
         e_adapt, _ = self.ocr_engine.ocr_tesseract(ea_img, psm=7, whitelist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/", lang="eng")
         e_gray = e_gray.strip().replace(" ", "")
@@ -144,14 +153,6 @@ class Step2Reverifier:
         fg = self.field_extractor.parse_text_block(t_gray)
         fa = self.field_extractor.parse_text_block(t_adapt)
 
-        paddle_fields = None
-        paddle_used = False
-        if self.ocr_engine.has_paddle:
-            p_txt, _ = self.ocr_engine.ocr_paddle(crop400.details_image)
-            if p_txt:
-                paddle_used = True
-                paddle_fields = self.field_extractor.parse_text_block(p_txt)
-
         def _row_dict(ser_v: str, epic_v: str, fdict: Dict[str, Any]) -> Dict[str, str]:
             rtype = fdict["relationship_type"].value if fdict.get("relationship_type") else ""
             return {
@@ -165,13 +166,70 @@ class Step2Reverifier:
                 "_relation_type": rtype,
             }
 
+        g_row = _row_dict(s_gray, e_gray, fg)
+        a_row = _row_dict(s_adapt, e_adapt, fa)
+
+        # Invoke neural engine (RapidOCR / PaddleOCR) selectively per zone when reads disagree or fail validation
+        needs_serial_neural = False
+        needs_epic_neural = False
+        needs_text_neural = False
+        if self.ocr_engine.has_paddle:
+            sv1 = step1_vals.get("Serial No", "") if step1_vals is not None else s_gray
+            if s_gray != s_adapt or s_gray != sv1 or not self.passes_field_check("Serial No", s_gray)[0]:
+                needs_serial_neural = True
+
+            ev1 = step1_vals.get("Voter ID", "") if step1_vals is not None else e_gray
+            if e_gray != e_adapt or e_gray != ev1 or not self.passes_field_check("Voter ID", e_gray)[0]:
+                needs_epic_neural = True
+
+            for col in ("Name", "Father Name", "House No", "Age", "Gender"):
+                gv, av = g_row.get(col, ""), a_row.get(col, "")
+                allow_blank_f = col == "Father Name" and (
+                    (g_row.get("_relation_type") and g_row.get("_relation_type") != "Father")
+                    or (a_row.get("_relation_type") and a_row.get("_relation_type") != "Father")
+                )
+                if gv != av:
+                    needs_text_neural = True
+                    break
+                if step1_vals is not None and step1_vals.get(col, "") != gv:
+                    needs_text_neural = True
+                    break
+                ok_g, _ = self.passes_field_check(col, gv, allow_blank_father=allow_blank_f)
+                if not ok_g:
+                    needs_text_neural = True
+                    break
+
+        paddle_row = None
+        paddle_used = False
+        if (needs_serial_neural or needs_epic_neural or needs_text_neural) and self.ocr_engine.has_paddle:
+            p_ser = ""
+            if needs_serial_neural:
+                p_ser_raw, _ = self.ocr_engine.ocr_neural_line(crop400.serial_image)
+                p_ser = "".join(c for c in p_ser_raw if c.isdigit())
+
+            p_epic = ""
+            if needs_epic_neural:
+                p_epic_raw, _ = self.ocr_engine.ocr_neural_line(crop400.epic_image)
+                p_epic = "".join(c for c in p_epic_raw.strip().upper() if c.isalnum() or c == "/")
+
+            pf: Dict[str, Any] = {}
+            p_txt = ""
+            if needs_text_neural:
+                p_txt, _ = self.ocr_engine.ocr_paddle(src_text_img)
+                if p_txt:
+                    pf = self.field_extractor.parse_text_block(p_txt)
+
+            if p_txt or p_ser or p_epic:
+                paddle_used = True
+                paddle_row = _row_dict(p_ser, p_epic, pf)
+
         out = {
-            "gray": _row_dict(s_gray, e_gray, fg),
-            "adapt": _row_dict(s_adapt, e_adapt, fa),
+            "gray": g_row,
+            "adapt": a_row,
             "paddle_used": paddle_used,
         }
-        if paddle_fields is not None:
-            out["paddle"] = _row_dict("", "", paddle_fields)
+        if paddle_row is not None:
+            out["paddle"] = paddle_row
         return out
 
     def reverify_workbook(
@@ -189,6 +247,7 @@ class Step2Reverifier:
         supplement_logs: List[SupplementLogEntry],
         detected_language: str,
         language_details: str,
+        progress_callback: Optional[Any] = None,
     ) -> Tuple[ValidationReport, Set[Tuple[int, str]]]:
         """
         Reopen voters.xlsx, re-OCR every active row at 400 DPI with two preprocessing
@@ -214,7 +273,8 @@ class Step2Reverifier:
         paddle_any = False
 
         with PDFProcessor(pdf_path) as proc:
-            def _eval_row(rec: VoterRecord) -> Tuple[str, Dict[str, Any]]:
+            def _eval_row(item_pair: Tuple[int, VoterRecord]) -> Tuple[str, Dict[str, Any]]:
+                xl_r, rec = item_pair
                 pno = rec.page_no
                 with cache_lock:
                     if pno not in page_400_cache:
@@ -223,6 +283,10 @@ class Step2Reverifier:
                         page_400_cache[pno] = d400
                     img400 = page_400_cache[pno]
 
+                step1_vals = {
+                    col_n: str(ws.cell(xl_r, col_i).value if ws.cell(xl_r, col_i).value is not None else "").strip()
+                    for col_i, col_n in enumerate(VOTERS_HEADERS, start=1)
+                }
                 w300, h300 = page_sizes_300[pno]
                 cmeta = card_meta_by_id[rec.card_id]
                 sx = img400.width / float(w300)
@@ -231,13 +295,72 @@ class Step2Reverifier:
                 m400 = dict(cmeta)
                 m400["bbox"] = (int(bx * sx), int(by * sy), int(bw * sx), int(bh * sy))
                 crop400 = self.card_detector.crop_card(img400, m400)
-                return rec.card_id, self._ocr_card_400_variants(crop400, rec.stamp_detected)
+                try:
+                    return rec.card_id, self._ocr_card_400_variants(crop400, rec.stamp_detected, step1_vals=step1_vals)
+                except TypeError:
+                    return rec.card_id, self._ocr_card_400_variants(crop400, rec.stamp_detected)
 
+            total_active = len(ordered_active)
+            indexed_active = [(idx + 2, rec) for idx, rec in enumerate(ordered_active)]
+            done_rv = 0
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                for cid, res_dict in executor.map(_eval_row, ordered_active):
+                for cid, res_dict in executor.map(_eval_row, indexed_active):
                     variants_by_card_id[cid] = res_dict
                     if res_dict.get("paddle_used"):
                         paddle_any = True
+                    done_rv += 1
+                    if progress_callback and (done_rv % 40 == 0 or done_rv == total_active):
+                        from src.models import ProgressUpdate
+                        pct = round(60.0 + (done_rv / max(1, total_active)) * 32.0, 1)
+                        progress_callback(ProgressUpdate(stage="STEP2_REVERIFY", current=int(pct), total=100, percentage=pct, message=f"Step 2: Verified {done_rv}/{total_active} rows at 400 DPI..."))
+
+            # Targeted 2nd-engine check for any card whose provisional serial duplicates another card or jumps backwards
+            if self.ocr_engine.has_paddle:
+                prov_serials: Dict[str, str] = {}
+                prov_counts: Counter = Counter()
+                for xl_r, rec in indexed_active:
+                    vd = variants_by_card_id[rec.card_id]
+                    s300 = str(ws.cell(xl_r, 1).value or "").strip()
+                    sg = vd["gray"].get("Serial No", "")
+                    sa = vd["adapt"].get("Serial No", "")
+                    cands = [x for x in (s300, sg, sa) if x.isdigit()]
+                    top_s = Counter(cands).most_common(1)[0][0] if cands else ""
+                    prov_serials[rec.card_id] = top_s
+                    if top_s:
+                        prov_counts[top_s] += 1
+                for idx_pos, (xl_r, rec) in enumerate(indexed_active):
+                    s_cur = prov_serials.get(rec.card_id, "")
+                    vd = variants_by_card_id[rec.card_id]
+                    p_existing = (vd.get("paddle") or {}).get("Serial No", "")
+                    if p_existing:
+                        continue
+                    is_dup = bool(s_cur and prov_counts[s_cur] > 1)
+                    is_jump = False
+                    if s_cur and 0 < idx_pos < len(indexed_active) - 1:
+                        sp = prov_serials.get(indexed_active[idx_pos - 1][1].card_id, "")
+                        sn = prov_serials.get(indexed_active[idx_pos + 1][1].card_id, "")
+                        if sp.isdigit() and sn.isdigit() and int(sn) > int(sp) and not (int(sp) < int(s_cur) < int(sn)):
+                            is_jump = True
+                    if is_dup or is_jump:
+                        img400 = page_400_cache.get(rec.page_no)
+                        if img400 is not None:
+                            w300, h300 = page_sizes_300[rec.page_no]
+                            cmeta = card_meta_by_id[rec.card_id]
+                            sx = img400.width / float(w300)
+                            sy = img400.height / float(h300)
+                            bx, by, bw, bh = cmeta["bbox"]
+                            m400 = dict(cmeta)
+                            m400["bbox"] = (int(bx * sx), int(by * sy), int(bw * sx), int(bh * sy))
+                            crop400 = self.card_detector.crop_card(img400, m400)
+                            p_ser_raw, _ = self.ocr_engine.ocr_neural_line(crop400.serial_image)
+                            p_ser = "".join(c for c in p_ser_raw if c.isdigit())
+                            if p_ser:
+                                paddle_any = True
+                                vd["paddle_used"] = True
+                                if vd.get("paddle") is None:
+                                    vd["paddle"] = {"Serial No": p_ser, "Voter ID": "", "Name": "", "Father Name": "", "House No": "", "Age": "", "Gender": "", "_relation_type": ""}
+                                else:
+                                    vd["paddle"]["Serial No"] = p_ser
 
         # Inspect every row and every column in reopened voters.xlsx
         yellow_cells: Set[Tuple[int, str]] = set()
@@ -306,20 +429,26 @@ class Step2Reverifier:
                 top_ok, top_err = self.passes_field_check(col_name, top_val, allow_blank_father=False)
                 cur_ok, cur_err = self.passes_field_check(col_name, cur_val, allow_blank_father=False)
 
+                valid_cons_val, valid_cons_cnt = "", 0
+                for cand_v, cand_c in counts.most_common():
+                    if cand_c >= 2 and self.passes_field_check(col_name, cand_v, allow_blank_father=False)[0]:
+                        valid_cons_val, valid_cons_cnt = cand_v, cand_c
+                        break
+
                 if cur_val == "":
                     # Fill blank ONLY if >= 2 reads agree and value passes its check
-                    if top_cnt >= 2 and top_ok:
-                        new_cell_val: Any = int(top_val) if col_name in ("Serial No", "Age") else top_val
+                    if valid_cons_cnt >= 2:
+                        new_cell_val: Any = int(valid_cons_val) if col_name in ("Serial No", "Age") else valid_cons_val
                         cell.value = new_cell_val
                         if col_name in ("Voter ID", "House No"):
                             cell.number_format = "@"
-                        self._sync_record_attr(rec, col_name, top_val)
+                        self._sync_record_attr(rec, col_name, valid_cons_val)
                         filled_cnt += 1
                         reverification_logs.append(
                             ReverificationLogEntry(
                                 page_no=rec.page_no, card_index=rec.card_index, card_id=rec.card_id,
-                                column_name=col_name, action="FILLED", before_value="", after_value=top_val,
-                                readings=readings_str, note=f"{top_cnt} passes agreed and passed check",
+                                column_name=col_name, action="FILLED", before_value="", after_value=valid_cons_val,
+                                readings=readings_str, note=f"{valid_cons_cnt} passes agreed and passed check",
                             )
                         )
                     else:
@@ -335,18 +464,25 @@ class Step2Reverifier:
                         )
                 else:
                     # Existing non-blank value: replace ONLY if >=2 reads agree on a valid replacement
-                    if top_val != cur_val and top_cnt >= 2 and top_ok:
-                        new_cell_val = int(top_val) if col_name in ("Serial No", "Age") else top_val
+                    # (never let an invalid reading with count=2 block a valid reading with count>=2;
+                    # if cur_val is already valid, require valid_cons_cnt > counts.get(cur_val, 0) to break valid ties safely)
+                    should_replace = (
+                        valid_cons_cnt >= 2
+                        and valid_cons_val != cur_val
+                        and (not cur_ok or valid_cons_cnt > counts.get(cur_val, 0))
+                    )
+                    if should_replace:
+                        new_cell_val = int(valid_cons_val) if col_name in ("Serial No", "Age") else valid_cons_val
                         cell.value = new_cell_val
                         if col_name in ("Voter ID", "House No"):
                             cell.number_format = "@"
-                        self._sync_record_attr(rec, col_name, top_val)
+                        self._sync_record_attr(rec, col_name, valid_cons_val)
                         replaced_cnt += 1
                         reverification_logs.append(
                             ReverificationLogEntry(
                                 page_no=rec.page_no, card_index=rec.card_index, card_id=rec.card_id,
-                                column_name=col_name, action="REPLACED", before_value=cur_val, after_value=top_val,
-                                readings=readings_str, note=f"{top_cnt} passes agreed on valid value",
+                                column_name=col_name, action="REPLACED", before_value=cur_val, after_value=valid_cons_val,
+                                readings=readings_str, note=f"{valid_cons_cnt} passes agreed on valid value",
                             )
                         )
                     elif not cur_ok:
@@ -448,6 +584,18 @@ class Step2Reverifier:
                             reason=bad_serial_reason, crop_image_path=rec.crop_image_path,
                         )
                     )
+
+        # Sync VoterRecord status & review_reasons with Step 2 doubtful_cells so Web UI matches Excel 1:1
+        doubts_by_card: Dict[str, List[str]] = {}
+        for d in doubtful_cells:
+            doubts_by_card.setdefault(d.card_id, []).append(f"{d.column_name}: {d.reason}")
+        for rec in ordered_active:
+            reasons = doubts_by_card.get(rec.card_id, [])
+            rec.review_reasons = reasons
+            if reasons:
+                rec.status = ElectorStatus.REVIEW
+            elif rec.status == ElectorStatus.REVIEW:
+                rec.status = ElectorStatus.OK
 
         # Apply yellow highlight to all doubtful cells in reopened voters.xlsx and save
         for xl_row, col_name in yellow_cells:
