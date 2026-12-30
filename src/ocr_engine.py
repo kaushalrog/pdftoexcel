@@ -171,15 +171,63 @@ class OCREngine:
                 return "#"
         return ""
 
+    @staticmethod
+    def preprocess_400_gray(image: Image.Image) -> Image.Image:
+        """Step 2 Variant A: 400 DPI grayscale upscaled (1.35x) with light background clip."""
+        up = OCREngine.enlarge_image(image, 1.35)
+        gray = cv2.cvtColor(np.array(up.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        gray[gray > 228] = 255
+        return Image.fromarray(gray)
+
+    @staticmethod
+    def preprocess_400_adaptive(image: Image.Image) -> Image.Image:
+        """Step 2 Variant B: 400 DPI upscaled (1.35x) + Gaussian blur + adaptive threshold (41, C=22)."""
+        up = OCREngine.enlarge_image(image, 1.35)
+        gray = cv2.cvtColor(np.array(up.convert("RGB")), cv2.COLOR_RGB2GRAY)
+        blur = cv2.GaussianBlur(gray, (3, 3), 0)
+        th = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 22)
+        return Image.fromarray(th)
+
+    def detect_roll_language(self, sample_text_crops: List[Image.Image]) -> Tuple[str, bool, str]:
+        """
+        Detect whether sampled card text blocks are reliably English/Latin script.
+        Returns (detected_lang_code, is_confident, details).
+        """
+        if not sample_text_crops:
+            return self.lang, True, "No sample crops; using configured language"
+
+        total_chars = 0
+        ascii_alpha = 0
+        non_ascii_alpha = 0
+        label_hits = 0
+        for crop in sample_text_crops[:6]:
+            txt, _ = self.ocr_text_block(crop, enlarged=False)
+            up = txt.upper()
+            if any(k in up for k in ("NAME", "AGE", "GENDER", "HOUSE")):
+                label_hits += 1
+            for ch in txt:
+                if ch.isalpha():
+                    total_chars += 1
+                    if ord(ch) < 128:
+                        ascii_alpha += 1
+                    else:
+                        non_ascii_alpha += 1
+
+        if label_hits >= 1 and ascii_alpha >= max(10, int(0.8 * max(1, total_chars))):
+            return "eng", True, f"Confirmed English/Latin roll ({ascii_alpha}/{total_chars} Latin letters, {label_hits} sample cards with English labels)"
+        return self.lang, False, f"Uncertain script/language (Latin={ascii_alpha}, non-Latin={non_ascii_alpha}, label_hits={label_hits})"
+
     def ocr_epic(self, epic_crop: Image.Image, enlarged_crop: Optional[Image.Image] = None) -> Dict[str, Any]:
-        """OCR EPIC area (A-Z, 0-9, /) with enlarged-crop comparison (no character auto-correction)."""
+        """OCR EPIC area: always upscale 2x, single line (--psm 7), A-Z, 0-9 and '/'."""
+        img_2x = self._clean_bg(self.enlarge_image(epic_crop, 2.0))
         txt1, conf1 = self.ocr_tesseract(
-            epic_crop,
+            img_2x,
             psm=TESSERACT_PSM_LINE,
             whitelist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/",
             lang="eng",
         )
-        check_img = self.enlarge_image(enlarged_crop, 2.0) if enlarged_crop is not None else self.enlarge_image(epic_crop, 2.0)
+        check_src = enlarged_crop if enlarged_crop is not None else epic_crop
+        check_img = self._clean_bg(self.enlarge_image(check_src, 2.0))
         txt2, conf2 = self.ocr_tesseract(
             check_img,
             psm=TESSERACT_PSM_LINE,
