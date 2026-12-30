@@ -1,4 +1,4 @@
-"""CLI Entrypoint for Electoral Roll PDF-to-Excel Extraction & Batch Processing."""
+"""CLI Entrypoint for Electoral Roll PDF-to-Excel Extraction & Re-Verification."""
 
 import argparse
 import sys
@@ -18,15 +18,15 @@ console = Console()
 def process_single_pdf(
     pipeline: ElectoralRollPipeline,
     pdf_file: Path,
-    out_dir: Path,
+    target_dir: Path,
     save_debug: bool = False,
     debug_dir: Path = Path("debug_images"),
 ) -> dict:
     console.print(
         Panel.fit(
-            f"[bold blue]Electoral Roll PDF-to-Excel Extractor[/bold blue]\n"
+            f"[bold blue]Electoral Roll PDF-to-Excel Extractor (Steps 1 & 2)[/bold blue]\n"
             f"[cyan]Input PDF:[/cyan] {pdf_file.resolve()}\n"
-            f"[cyan]Output Workbook:[/cyan] {(out_dir / (pdf_file.stem + '.xlsx')).resolve()}",
+            f"[cyan]Output Dir:[/cyan] {target_dir.resolve()} (voters.xlsx + verification_report.xlsx)",
             border_style="blue",
         )
     )
@@ -50,23 +50,28 @@ def process_single_pdf(
 
         res = pipeline.run(
             pdf_path=pdf_file,
-            output_dir=out_dir,
+            output_dir=target_dir,
             debug_dir=debug_dir / pdf_file.stem if save_debug else None,
             save_debug_images=save_debug,
             progress_callback=progress_cb,
         )
 
     rep = res["validation_report"]
+    rs = rep.reverification_summary
     status_color = "green" if rep.verification_status == "VERIFIED" else "red"
     console.print(
-        f"\n[bold {status_color}]Workbook Status: {rep.verification_status}[/bold {status_color}] "
-        f"| Cards={res['total_cards_detected']} | Rows={res['valid_records_count']} "
-        f"| Review={res['flagged_count']} | Deleted={res['deleted_count']}"
+        f"\n[bold {status_color}]Status: {rep.verification_status}[/bold {status_color}] "
+        f"| Cards={res['total_cards_detected']} | Active Rows={res['valid_records_count']} "
+        f"| Deleted Excluded={res['deleted_count']} | Doubtful Cells={rs.flagged_cells_count}"
+    )
+    console.print(
+        f"Re-Verification: Blank={rs.blank_cells_remaining}, Filled={rs.filled_on_reverification}, "
+        f"Replaced={rs.replaced_on_reverification}, Inferred Serials={rs.inferred_serials}"
     )
     if rep.pages_involved:
-        console.print(f"[bold red]Pages Involved in Issues:[/bold red] {rep.pages_involved}")
+        console.print(f"[bold red]Pages Involved:[/bold red] {rep.pages_involved}")
 
-    table = Table(title=f"Reconciliation Summary — {pdf_file.name}", border_style="cyan")
+    table = Table(title=f"Checks & Reconciliation — {pdf_file.name}", border_style="cyan")
     table.add_column("Check / Metric", style="bold")
     table.add_column("Expected", justify="center")
     table.add_column("Extracted", justify="center")
@@ -89,24 +94,24 @@ def process_single_pdf(
 
     for cp in rep.checkpoints:
         st = "[green]PASS[/green]" if cp.passed else "[red]FAIL[/red]"
-        table.add_row(cp.checkpoint_name, "-", cp.details[:70], st)
+        table.add_row(cp.checkpoint_name, "-", cp.details[:75], st)
 
     console.print(table)
-    console.print(f"[bold green]Saved:[/bold green] {res['output_file']}\n")
+    console.print(f"[bold green]Saved:[/bold green] {res['output_files']['voters']} & {res['output_files']['verification_report']}\n")
     return res
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Convert Indian Electoral Roll PDFs into verified Excel workbooks (Voters, Review, Summary)."
+        description="Convert Indian Electoral Roll PDFs into 7-column voters.xlsx + verification_report.xlsx."
     )
-    parser.add_argument("input_path", type=str, help="Path to an Electoral Roll PDF file OR directory of PDFs for batch mode")
-    parser.add_argument("-o", "--output-dir", type=str, default=str(OUTPUT_DIR), help="Directory to write Excel outputs")
+    parser.add_argument("input_path", type=str, help="Path to an Electoral Roll PDF file OR directory of PDFs")
+    parser.add_argument("-o", "--output-dir", type=str, default=str(OUTPUT_DIR), help="Directory for output files")
     parser.add_argument("--labels-config", type=str, default=str(LABELS_CONFIG_PATH), help="Path to labels.json config")
-    parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads for card OCR")
+    parser.add_argument("--workers", type=int, default=6, help="Parallel worker threads")
     parser.add_argument("--save-debug", action="store_true", help="Save page box debug images")
-    parser.add_argument("--debug-dir", type=str, default="debug_images", help="Directory for debug box images")
-    parser.add_argument("--fail-on-unverified", action="store_true", help="Exit non-zero if any workbook is NOT VERIFIED")
+    parser.add_argument("--debug-dir", type=str, default="debug_images", help="Directory for debug images")
+    parser.add_argument("--fail-on-unverified", action="store_true", help="Exit non-zero if NOT VERIFIED")
     args = parser.parse_args()
 
     in_path = Path(args.input_path)
@@ -126,11 +131,13 @@ def main():
     any_unverified = False
     batch_rows = []
     for pdf_file in pdf_files:
+        target_dir = (out_dir / pdf_file.stem) if len(pdf_files) > 1 else out_dir
         try:
-            res = process_single_pdf(pipeline, pdf_file, out_dir, save_debug=args.save_debug, debug_dir=Path(args.debug_dir))
+            res = process_single_pdf(pipeline, pdf_file, target_dir, save_debug=args.save_debug, debug_dir=Path(args.debug_dir))
             if res["verification_status"] != "VERIFIED":
                 any_unverified = True
-            batch_rows.append((pdf_file.name, res["verification_status"], res["valid_records_count"], res["flagged_count"], res["deleted_count"]))
+            rs = res["validation_report"].reverification_summary
+            batch_rows.append((pdf_file.name, res["verification_status"], res["valid_records_count"], rs.flagged_cells_count, res["deleted_count"]))
         except Exception as e:
             any_unverified = True
             console.print(f"[bold red]Failed {pdf_file.name}:[/bold red] {e}")
@@ -140,8 +147,8 @@ def main():
         bt = Table(title=f"Batch Processing Summary ({len(pdf_files)} PDFs)", border_style="blue")
         bt.add_column("PDF File")
         bt.add_column("Status")
-        bt.add_column("Rows", justify="right")
-        bt.add_column("Review", justify="right")
+        bt.add_column("Active Rows", justify="right")
+        bt.add_column("Doubtful Cells", justify="right")
         bt.add_column("Deleted", justify="right")
         for row in batch_rows:
             bt.add_row(row[0], str(row[1]), str(row[2]), str(row[3]), str(row[4]))
