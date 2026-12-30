@@ -183,9 +183,73 @@ class CheckpointResult(BaseModel):
     metrics: Dict[str, Any] = Field(default_factory=dict)
 
 
+class DoubtfulCellLog(BaseModel):
+    page_no: int
+    card_index: int
+    card_id: str
+    serial_no: Optional[int] = None
+    column_name: str
+    excel_value: str = ""
+    all_readings: str = ""
+    reason: str = ""
+    crop_image_path: Optional[str] = None
+
+
+class DeletedEntryLog(BaseModel):
+    page_no: int
+    card_index: int
+    card_id: str
+    serial_no: Optional[int] = None
+    voter_id: str = ""
+    name: str = ""
+    father_name: str = ""
+    relation_type: str = ""
+    relation_name: str = ""
+    house_no: str = ""
+    age: Optional[int] = None
+    gender: str = ""
+    deletion_marker: str = ""
+    crop_image_path: Optional[str] = None
+
+
+class NonFatherRelationLog(BaseModel):
+    page_no: int
+    card_index: int
+    serial_no: Optional[int] = None
+    voter_id: str = ""
+    name: str = ""
+    relation_type: str
+    relation_name: str
+
+
+class ReverificationLogEntry(BaseModel):
+    page_no: int
+    card_index: int
+    card_id: str
+    column_name: str
+    action: str  # "FILLED", "REPLACED", "INFERRED_SERIAL"
+    before_value: str = ""
+    after_value: str = ""
+    readings: str = ""
+    note: str = ""
+
+
+class ReverificationSummary(BaseModel):
+    total_rows_checked: int = 0
+    blank_cells_remaining: int = 0
+    filled_on_reverification: int = 0
+    replaced_on_reverification: int = 0
+    inferred_serials: int = 0
+    flagged_cells_count: int = 0
+    deleted_excluded_count: int = 0
+    paddle_used: bool = False
+
+
 class ValidationReport(BaseModel):
     is_valid: bool = False
     verification_status: str = "NOT VERIFIED"
+    detected_language: str = "eng"
+    language_details: str = ""
     summary_counts: Optional[SummaryCounts] = None
     expected_totals: GroundTruthSummary = Field(default_factory=GroundTruthSummary)
     extracted_totals: Dict[str, int] = Field(default_factory=dict)
@@ -200,6 +264,11 @@ class ValidationReport(BaseModel):
     checkpoints: List[CheckpointResult] = Field(default_factory=list)
     page_logs: List[PageClassificationLog] = Field(default_factory=list)
     supplement_logs: List[SupplementLogEntry] = Field(default_factory=list)
+    doubtful_cells: List[DoubtfulCellLog] = Field(default_factory=list)
+    deleted_entries: List[DeletedEntryLog] = Field(default_factory=list)
+    non_father_relations: List[NonFatherRelationLog] = Field(default_factory=list)
+    reverification_logs: List[ReverificationLogEntry] = Field(default_factory=list)
+    reverification_summary: ReverificationSummary = Field(default_factory=ReverificationSummary)
 
 
 class ProgressUpdate(BaseModel):
