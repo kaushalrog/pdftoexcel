@@ -35,7 +35,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const downloadVotersBtn = document.getElementById("downloadVotersBtn");
   const downloadReportBtn = document.getElementById("downloadReportBtn");
+  const downloadBundleBtn = document.getElementById("downloadBundleBtn");
   const downloadBatchZipBtn = document.getElementById("downloadBatchZipBtn");
+  const recentJobsPanel = document.getElementById("recentJobsPanel");
+  const recentJobsList = document.getElementById("recentJobsList");
+  const metricStep2Summary = document.getElementById("metricStep2Summary");
+  const inspectorReadings = document.getElementById("inspectorReadings");
   const saveEditedBtn = document.getElementById("saveEditedBtn");
   const activeFileNameLabel = document.getElementById("activeFileNameLabel");
 
@@ -228,6 +233,28 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  async function refreshRecentJobs() {
+    try {
+      const resp = await fetch("/api/jobs");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const items = data.jobs || [];
+      if (!items.length || !recentJobsPanel || !recentJobsList) return;
+      recentJobsPanel.classList.remove("hidden");
+      recentJobsList.innerHTML = "";
+      items.slice(0, 8).forEach((it) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "filter-tab";
+        btn.textContent = `${it.filename} (${it.status === "completed" ? (it.verification_status || "DONE") : it.status})`;
+        btn.onclick = () => openBatchJob(it.job_id);
+        recentJobsList.appendChild(btn);
+      });
+    } catch (_) {}
+  }
+
+  refreshRecentJobs();
+
   window.__openJob = openBatchJob;
 
   async function openBatchJob(jobId) {
@@ -265,6 +292,11 @@ document.addEventListener("DOMContentLoaded", () => {
     metricSummaryExpected.textContent = sc.net_total != null
       ? `Summary Net: ${sc.net_male}/${sc.net_female}/${sc.net_third} (Total ${sc.net_total})`
       : "Summary not parsed";
+    if (metricStep2Summary) {
+      metricStep2Summary.textContent = rv.total_rows_checked != null
+        ? `Fixed: ${(rv.filled_on_reverification || 0) + (rv.replaced_on_reverification || 0)} | Blank: ${rv.blank_cells_remaining || 0}`
+        : "voters.xlsx rows";
+    }
     metricFlagged.textContent = res.flagged_count || 0;
     metricDeleted.textContent = res.deleted_count || 0;
 
@@ -276,6 +308,13 @@ document.addEventListener("DOMContentLoaded", () => {
         window.location.href = `/api/download/${job.job_id}/report`;
       };
     }
+    if (downloadBundleBtn) {
+      downloadBundleBtn.classList.remove("hidden");
+      downloadBundleBtn.onclick = () => {
+        window.location.href = `/api/download/${job.job_id}/bundle`;
+      };
+    }
+    refreshRecentJobs();
 
     allRecords = res.records || [];
     selectedCardId = null;
@@ -297,6 +336,11 @@ document.addEventListener("DOMContentLoaded", () => {
     inspectorCardImg.src = `/api/card-image/${activeJobId}/${encodeURIComponent(rec.card_id)}`;
     inspectorTitle.textContent = `Page ${rec.page}, Card ${rec.card} · Serial ${rec.serial_no} · ${rec.voter_id}`;
     inspectorReason.textContent = rec.review_reason ? `Flags: ${rec.review_reason}` : `Status: ${rec.status} (no flags)`;
+    if (inspectorReadings) {
+      const dcols = rec.doubtful_cols || {};
+      const lines = Object.values(dcols).map((dc) => `${dc.column}: ${dc.readings}`);
+      inspectorReadings.textContent = lines.length ? lines.join("\n") : "";
+    }
   }
 
   function setActiveRecordStatus(newStatus) {
@@ -340,15 +384,17 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (r.status === "REVIEW" || r.review_reason) tr.classList.add("row-flagged");
 
       const badgeCls = r.status === "OK" ? "badge-active" : "badge-mod";
+      const dcols = r.doubtful_cols || {};
+      const hl = (f) => dcols[f] ? 'style="background:rgba(250,204,21,0.28); border:1px solid #FACC15;" title="' + (dcols[f].readings || "").replace(/"/g, "&quot;") + '"' : "";
       tr.innerHTML = `
         <td class="cell-center"><button type="button" class="filter-tab view-card-btn" data-id="${r.card_id}">Card ${r.card}</button></td>
-        <td class="cell-center" contenteditable="true" data-field="serial_no" data-id="${r.card_id}">${r.serial_no ?? ""}</td>
-        <td contenteditable="true" data-field="voter_id" data-id="${r.card_id}" style="font-weight:600; color:#60A5FA;">${r.voter_id ?? ""}</td>
-        <td contenteditable="true" data-field="name" data-id="${r.card_id}" style="font-weight:600;">${r.name ?? ""}</td>
-        <td contenteditable="true" data-field="father_name" data-id="${r.card_id}">${r.father_name ?? ""}</td>
-        <td contenteditable="true" data-field="house_no" data-id="${r.card_id}">${r.house_no ?? ""}</td>
-        <td class="cell-center" contenteditable="true" data-field="age" data-id="${r.card_id}">${r.age ?? ""}</td>
-        <td class="cell-center" contenteditable="true" data-field="gender" data-id="${r.card_id}">${r.gender ?? ""}</td>
+        <td class="cell-center" contenteditable="true" data-field="serial_no" data-id="${r.card_id}" ${hl("serial_no")}>${r.serial_no ?? ""}</td>
+        <td contenteditable="true" data-field="voter_id" data-id="${r.card_id}" ${hl("voter_id") || 'style="font-weight:600; color:#60A5FA;"'}>${r.voter_id ?? ""}</td>
+        <td contenteditable="true" data-field="name" data-id="${r.card_id}" ${hl("name") || 'style="font-weight:600;"'}>${r.name ?? ""}</td>
+        <td contenteditable="true" data-field="father_name" data-id="${r.card_id}" ${hl("father_name")}>${r.father_name ?? ""}</td>
+        <td contenteditable="true" data-field="house_no" data-id="${r.card_id}" ${hl("house_no")}>${r.house_no ?? ""}</td>
+        <td class="cell-center" contenteditable="true" data-field="age" data-id="${r.card_id}" ${hl("age")}>${r.age ?? ""}</td>
+        <td class="cell-center" contenteditable="true" data-field="gender" data-id="${r.card_id}" ${hl("gender")}>${r.gender ?? ""}</td>
         <td class="cell-center" contenteditable="true" data-field="relation_type" data-id="${r.card_id}">${r.relation_type ?? ""}</td>
         <td contenteditable="true" data-field="relation_name" data-id="${r.card_id}">${r.relation_name ?? ""}</td>
         <td class="cell-center"><span class="badge-status ${badgeCls}">${r.status}</span></td>
