@@ -51,39 +51,37 @@ class SummaryPageParser:
         cleaned = self._remove_table_lines(summary_image)
         w, h = cleaned.size
 
-        # Crop top 70% (tables A and B sit in upper 60% of the page)
-        table_crop = cleaned.crop((0, int(h * 0.03), w, int(h * 0.65)))
+        # Crop top 86% (covers both Table A Net Elector row and Table B Modifications across roll templates)
+        table_crop = cleaned.crop((0, int(h * 0.03), w, int(h * 0.86)))
+        raw_crop = summary_image.convert("L").crop((0, int(h * 0.03), w, int(h * 0.86)))
         raw_text = pytesseract.image_to_string(table_crop, lang="eng", config="--psm 6")
 
-        # Also inspect OCR word-boxes by y-row in case multi-line table cells shift rows
-        data = pytesseract.image_to_data(table_crop, lang="eng", config="--psm 6", output_type=pytesseract.Output.DICT)
-        rows_words: List[Tuple[int, str, int]] = []
-        for i in range(len(data["text"])):
-            txt = (data["text"][i] or "").strip()
-            if not txt:
-                continue
-            y_mid = int(data["top"][i]) + int(data["height"][i]) // 2
-            x_left = int(data["left"][i])
-            rows_words.append((y_mid, txt, x_left))
+        candidate_lines: List[str] = []
+        for crop_img in (table_crop, raw_crop):
+            data = pytesseract.image_to_data(crop_img, lang="eng", config="--psm 6", output_type=pytesseract.Output.DICT)
+            rows_words: List[Tuple[int, str, int]] = []
+            for i in range(len(data["text"])):
+                txt = (data["text"][i] or "").strip()
+                if not txt:
+                    continue
+                y_mid = int(data["top"][i]) + int(data["height"][i]) // 2
+                x_left = int(data["left"][i])
+                rows_words.append((y_mid, txt, x_left))
 
-        # Group words into visual rows (tolerance 24 px at 300 DPI)
-        rows_words.sort(key=lambda t: (t[0], t[2]))
-        visual_rows: List[Tuple[int, List[Tuple[int, str]]]] = []
-        for y_mid, txt, x_left in rows_words:
-            if not visual_rows or abs(y_mid - visual_rows[-1][0]) > 26:
-                visual_rows.append((y_mid, [(x_left, txt)]))
-            else:
-                visual_rows[-1][1].append((x_left, txt))
+            rows_words.sort(key=lambda t: (t[0], t[2]))
+            visual_rows: List[Tuple[int, List[Tuple[int, str]]]] = []
+            for y_mid, txt, x_left in rows_words:
+                if not visual_rows or abs(y_mid - visual_rows[-1][0]) > 26:
+                    visual_rows.append((y_mid, [(x_left, txt)]))
+                else:
+                    visual_rows[-1][1].append((x_left, txt))
 
-        row_lines: List[str] = []
-        for _, words in visual_rows:
-            words.sort(key=lambda wt: wt[0])
-            row_lines.append(" ".join(w_txt for _, w_txt in words))
+            for _, words in visual_rows:
+                words.sort(key=lambda wt: wt[0])
+                candidate_lines.append(" ".join(w_txt for _, w_txt in words))
+        candidate_lines.extend(ln.strip() for ln in raw_text.splitlines() if ln.strip())
 
-        # Parse both row_lines and raw_text lines
-        candidate_lines = row_lines + [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
         in_mod_section = False
-
         for ln in candidate_lines:
             up = ln.upper()
             if "MOTHER ROLL" in up and counts.mother_total is None:
@@ -102,7 +100,7 @@ class SummaryPageParser:
                 vals = self._extract_last_four_ints(ln)
                 if vals:
                     counts.gender_diff_male, counts.gender_diff_female, counts.gender_diff_third, counts.gender_diff_total = vals
-            elif "NET ELECTOR" in up and counts.net_total is None:
+            elif ("NET ELECTOR" in up or "AFTER THIS REVISION" in up) and counts.net_total is None:
                 vals = self._extract_last_four_ints(ln)
                 if vals:
                     counts.net_male, counts.net_female, counts.net_third, counts.net_total = vals
