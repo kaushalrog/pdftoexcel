@@ -6,9 +6,13 @@ import json
 import random
 from pathlib import Path
 
-import cv2
 import numpy as np
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 
 
 def augment_image(pil_img: Image.Image, rng: random.Random) -> Image.Image:
@@ -33,14 +37,18 @@ def augment_image(pil_img: Image.Image, rng: random.Random) -> Image.Image:
     arr = np.clip(arr, 0, 255).astype(np.uint8)
 
     # 5. Occasional faint diagonal streak (simulating watermark/stamp bleed)
+    out = Image.fromarray(arr)
     if rng.random() < 0.35:
         h, w = arr.shape[:2]
-        overlay = arr.copy()
-        cv2.line(overlay, (0, h), (w, 0), (190, 190, 190), thickness=rng.randint(2, 5))
-        alpha = rng.uniform(0.15, 0.35)
-        arr = cv2.addWeighted(overlay, alpha, arr, 1.0 - alpha, 0)
-
-    out = Image.fromarray(arr)
+        if cv2 is not None:
+            overlay = arr.copy()
+            cv2.line(overlay, (0, h), (w, 0), (190, 190, 190), thickness=rng.randint(2, 5))
+            alpha = rng.uniform(0.15, 0.35)
+            out = Image.fromarray(cv2.addWeighted(overlay, alpha, arr, 1.0 - alpha, 0))
+        else:
+            overlay = out.copy()
+            ImageDraw.Draw(overlay).line((0, h, w, 0), fill=(190, 190, 190), width=rng.randint(2, 5))
+            out = Image.blend(out, overlay, alpha=rng.uniform(0.15, 0.35))
 
     # 6. JPEG compression artifact round-trip
     buf = io.BytesIO()
