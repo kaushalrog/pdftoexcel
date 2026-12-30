@@ -47,8 +47,8 @@ TESSERACT_PSM_BLOCK = 6
 TESSERACT_PSM_LINE = 7
 TESSERACT_PSM_SPARSE = 11
 
-# Optional second OCR engine (only runs on flagged cards when explicitly enabled & installed)
-ENABLE_PADDLE_OCR = os.getenv("ENABLE_PADDLE_OCR", "false").lower() in ("true", "1", "yes")
+# Optional second OCR engine (auto-enabled when PaddleOCR or RapidOCR is installed)
+ENABLE_PADDLE_OCR = os.getenv("ENABLE_PADDLE_OCR", "true").lower() in ("true", "1", "yes")
 
 # Render DPI settings
 RENDER_DPI_PRIMARY = 300
