@@ -5,7 +5,7 @@ import threading
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import openpyxl
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +49,7 @@ pipeline_instance = ElectoralRollPipeline()
 reconciler_verifier = CrossVerifier()
 
 
-def _record_to_ui_dict(r: VoterRecord) -> Dict[str, Any]:
+def _record_to_ui_dict(r: VoterRecord, doubts_map: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     rel_type = r.relationship_type.value if r.relationship_type else ""
     rel_name = r.relative_name or ""
     father_name = rel_name if rel_type == "Father" else ""
@@ -69,8 +69,30 @@ def _record_to_ui_dict(r: VoterRecord) -> Dict[str, Any]:
         "card": r.card_index,
         "card_id": r.card_id,
         "is_flagged": r.is_flagged,
+        "doubtful_cols": (doubts_map or {}).get(r.card_id, {}),
         "has_image": bool(r.crop_image_path and Path(r.crop_image_path).exists()),
     }
+
+
+def _build_doubts_map(doubtful_cells: List[Any]) -> Dict[str, Dict[str, Any]]:
+    col_to_ui = {
+        "Serial No": "serial_no",
+        "Voter ID": "voter_id",
+        "Name": "name",
+        "Father Name": "father_name",
+        "House No": "house_no",
+        "Age": "age",
+        "Gender": "gender",
+    }
+    out: Dict[str, Dict[str, Any]] = {}
+    for d in doubtful_cells:
+        ui_key = col_to_ui.get(d.column_name, d.column_name)
+        out.setdefault(d.card_id, {})[ui_key] = {
+            "column": d.column_name,
+            "readings": d.all_readings,
+            "reason": d.reason,
+        }
+    return out
 
 
 def _run_job(job_id: str):
@@ -97,10 +119,12 @@ def _run_job(job_id: str):
         )
 
         rep = res["validation_report"]
-        ui_records = [_record_to_ui_dict(r) for r in res["records"]]
+        doubts_map = _build_doubts_map(rep.doubtful_cells)
+        ui_records = [_record_to_ui_dict(r, doubts_map) for r in res["records"]]
         out_files = res.get("output_files", {})
         voters_file = out_files.get("voters", res["output_file"])
         report_file = out_files.get("verification_report", output_dir / "verification_report.xlsx")
+        neural_name = getattr(pipeline_instance.ocr_engine, "neural_backend", "") or "none"
 
         job["status"] = "completed"
         job["progress"] = {
@@ -117,6 +141,7 @@ def _run_job(job_id: str):
             "verification_status": rep.verification_status,
             "is_valid": rep.is_valid,
             "detected_language": rep.detected_language,
+            "ocr_engines": f"Tesseract + {neural_name}" if pipeline_instance.ocr_engine.has_paddle else "Tesseract",
             "pages_involved": rep.pages_involved,
             "total_cards_detected": res["total_cards_detected"],
             "valid_records_count": res["valid_records_count"],
@@ -126,6 +151,7 @@ def _run_job(job_id: str):
             "summary_counts": rep.summary_counts.model_dump() if rep.summary_counts else None,
             "match_results": rep.match_results,
             "reverification_summary": rep.reverification_summary.model_dump() if rep.reverification_summary else None,
+            "doubtful_cells": [dc.model_dump() for dc in rep.doubtful_cells],
             "checkpoints": [cp.model_dump() for cp in rep.checkpoints],
             "page_logs": [pl.model_dump() for pl in rep.page_logs],
             "records": ui_records,
@@ -215,6 +241,25 @@ async def start_batch_conversion(files: List[UploadFile] = File(...)):
     thread.start()
 
     return JSONResponse({"batch_id": batch_id, "job_ids": job_ids, "status": "processing"})
+
+
+@app.get("/api/jobs")
+async def list_jobs():
+    """Return all active and completed jobs in reverse chronological order."""
+    items = []
+    for jid, j in reversed(list(jobs_db.items())):
+        res = j.get("result") or {}
+        items.append({
+            "job_id": jid,
+            "filename": j.get("filename", ""),
+            "status": j.get("status", ""),
+            "progress": j.get("progress") or {},
+            "verification_status": res.get("verification_status"),
+            "valid_records_count": res.get("valid_records_count", 0),
+            "flagged_count": res.get("flagged_count", 0),
+            "deleted_count": res.get("deleted_count", 0),
+        })
+    return JSONResponse({"jobs": items[:25]})
 
 
 @app.get("/api/status/{job_id}")
@@ -363,11 +408,25 @@ async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
         summary_counts=orig_rep.summary_counts,
         supplement_logs=orig_rep.supplement_logs,
     )
+    ok_cids = {r.card_id for r in updated_records if r.status == ElectorStatus.OK}
     new_rep.detected_language = orig_rep.detected_language
     new_rep.language_details = orig_rep.language_details
-    new_rep.doubtful_cells = orig_rep.doubtful_cells
+    new_rep.doubtful_cells = [d for d in orig_rep.doubtful_cells if d.card_id not in ok_cids]
     new_rep.reverification_logs = orig_rep.reverification_logs
     new_rep.reverification_summary = orig_rep.reverification_summary
+    new_rep.flagged_count = len(new_rep.doubtful_cells)
+
+    active_sorted = [
+        r for r in sorted(updated_records, key=lambda rec: (rec.page_no, rec.card_index))
+        if r.status != ElectorStatus.DELETED
+    ]
+    cid_to_row = {r.card_id: idx + 2 for idx, r in enumerate(active_sorted)}
+    updated_yellow = {
+        (cid_to_row[d.card_id], d.column_name)
+        for d in new_rep.doubtful_cells
+        if d.card_id in cid_to_row
+    }
+    job["pipeline_yellow_cells"] = updated_yellow
     new_rep.deleted_entries = [
         DeletedEntryLog(
             page_no=r.page_no,
@@ -416,14 +475,17 @@ async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
         output_path=report_xlsx_path,
     )
 
+    doubts_map = _build_doubts_map(new_rep.doubtful_cells)
     job["pipeline_records"] = updated_records
     job["pipeline_report"] = new_rep
-    job["result"]["records"] = [_record_to_ui_dict(r) for r in updated_records]
+    job["result"]["records"] = [_record_to_ui_dict(r, doubts_map) for r in updated_records]
     job["result"]["verification_status"] = new_rep.verification_status
-    job["result"]["flagged_count"] = new_rep.flagged_count
+    job["result"]["valid_records_count"] = len(active_sorted)
+    job["result"]["flagged_count"] = len(new_rep.doubtful_cells)
     job["result"]["deleted_count"] = new_rep.deleted_count
     job["result"]["extracted_totals"] = new_rep.extracted_totals
     job["result"]["match_results"] = new_rep.match_results
+    job["result"]["doubtful_cells"] = [dc.model_dump() for dc in new_rep.doubtful_cells]
     job["result"]["checkpoints"] = [cp.model_dump() for cp in new_rep.checkpoints]
     job["result"]["pages_involved"] = new_rep.pages_involved
 
