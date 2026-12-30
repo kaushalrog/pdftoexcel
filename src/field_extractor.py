@@ -38,9 +38,10 @@ class FieldExtractor:
                 rel_variants.append((rel_enum, v))
 
         self._rel_patterns: List[Tuple[RelationshipEnum, re.Pattern]] = []
+        sep_chars = r"[:;\-\.=\#\"'“”‘’!\|\?>¢~]"
         for rel_enum, variant in sorted(rel_variants, key=lambda item: len(item[1]), reverse=True):
             pat = re.compile(
-                rf"^{re.escape(variant).replace(chr(92) + ' ', chr(92) + 's*')}\s*[:;\-\.=\#]?\s*(.*)$",
+                rf"^{re.escape(variant).replace(chr(92) + ' ', chr(92) + 's*')}\s*{sep_chars}?\s*(.*)$",
                 re.IGNORECASE,
             )
             self._rel_patterns.append((rel_enum, pat))
@@ -54,14 +55,14 @@ class FieldExtractor:
         # Order longest/compound labels BEFORE "Name" so "Fathers Name:" is never split at "Name:"
         all_labels_ordered = f"(?:{rel_alt}|{house_alt}|{age_alt}|{gender_alt}|{name_alt})"
         self._inline_label_re = re.compile(
-            rf"(?<![A-Za-z0-9']){all_labels_ordered}\s*(?:[:;\-\.=\"'“”]|(?=\s+(?:\d|Male|Female|Third)))",
+            rf"(?<![A-Za-z0-9'])(?:{all_labels_ordered}\s*(?:{sep_chars}|(?=\s+(?:\d|Male|Female|Third)))|(?:{gender_alt})\s+(?:t|2)\s+(?=(?:Male|Female|Third|M[ae][il]|F[eo]m)))",
             re.IGNORECASE,
         )
 
-        self._name_re = re.compile(rf"^{name_alt}\s*[:;\-\.=\#\"'“”]?\s*(.*)$", re.IGNORECASE)
-        self._house_re = re.compile(rf"^{house_alt}\s*[:;\-\.=\#\"'“”]?\s*(.*)$", re.IGNORECASE)
-        self._age_re = re.compile(rf"^{age_alt}\s*[:;\-\.=\#\"'“”]?\s*(.*)$", re.IGNORECASE)
-        self._gender_re = re.compile(rf"^{gender_alt}\s*[:;\-\.=\#\"'“”]?\s*(.*)$", re.IGNORECASE)
+        self._name_re = re.compile(rf"^{name_alt}\s*{sep_chars}?\s*(.*)$", re.IGNORECASE)
+        self._house_re = re.compile(rf"^{house_alt}\s*{sep_chars}?\s*(.*)$", re.IGNORECASE)
+        self._age_re = re.compile(rf"^{age_alt}\s*(?:{sep_chars}|[+‘’])*\s*(.*)$", re.IGNORECASE)
+        self._gender_re = re.compile(rf"^{gender_alt}\s*(?:{sep_chars}|(?:\bt\b|\b2\b)(?=\s+(?:Male|Female|Third|M[ae][il]|F[eo]m)))?\s*(.*)$", re.IGNORECASE)
 
         self._gender_map: Dict[str, GenderEnum] = {}
         for canonical, aliases in self.known_genders.items():
