@@ -8,3 +8,13 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
+      - key: OMP_THREAD_LIMIT
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: RENDER_DPI_PRIMARY
+        value: "200"
+      - key: RENDER_DPI_RETRY
+        value: "300"

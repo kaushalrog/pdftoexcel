@@ -102,9 +102,12 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     selectedFiles = valid;
-    const totalMb = valid.reduce((acc, f) => acc + f.size, 0) / (1024 * 1024);
+    const totalBytes = valid.reduce((acc, f) => acc + f.size, 0);
+    const totalMb = totalBytes / (1024 * 1024);
     fileNameDisplay.textContent = valid.length === 1 ? valid[0].name : `${valid.length} PDF files selected`;
-    fileSizeDisplay.textContent = `${totalMb.toFixed(2)} MB total`;
+    fileSizeDisplay.textContent = totalBytes < 1024 * 1024
+        ? `${(totalBytes / 1024).toFixed(1)} KB total`
+        : `${totalMb.toFixed(2)} MB total`;
     dropzonePrompt.classList.add("hidden");
     selectedFileCard.classList.remove("hidden");
     startProcessBtn.disabled = false;

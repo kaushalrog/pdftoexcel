@@ -50,9 +50,9 @@ TESSERACT_PSM_SPARSE = 11
 # Optional second OCR engine (only runs on flagged cards when explicitly enabled & installed)
 ENABLE_PADDLE_OCR = os.getenv("ENABLE_PADDLE_OCR", "false").lower() in ("true", "1", "yes")
 
-# Render DPI settings
-RENDER_DPI_PRIMARY = 300
-RENDER_DPI_RETRY = 400
+# Render DPI settings (override via env for low-RAM containers)
+RENDER_DPI_PRIMARY = int(os.getenv("RENDER_DPI_PRIMARY", "300"))
+RENDER_DPI_RETRY = int(os.getenv("RENDER_DPI_RETRY", "400"))
 
 # OCR confidence review threshold (0-100 scale)
 OCR_MIN_CONFIDENCE = float(os.getenv("OCR_MIN_CONFIDENCE", "65.0"))
