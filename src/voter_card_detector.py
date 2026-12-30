@@ -71,12 +71,14 @@ class VoterCardDetector:
 
         for cnt in cnts:
             bx, by, bw, bh = cv2.boundingRect(cnt)
-            # Header sub-boxes sit flush near the top edge (by <= 12% of card height)
+            # Header sub-boxes sit flush near the top-LEFT (never in the top-right EPIC zone)
             if (
                 by <= ch * 0.12
+                and bx <= cw * 0.45
+                and (bx + bw) <= cw * 0.62
                 and bw >= cw * 0.06
                 and bw <= cw * 0.48
-                and bh >= ch * 0.08
+                and bh >= ch * 0.11
                 and bh <= ch * 0.28
             ):
                 top_boxes.append((bx, by, bw, bh))
@@ -93,11 +95,20 @@ class VoterCardDetector:
                 if photo_box is None or bw * bh > photo_box[2] * photo_box[3]:
                     photo_box = (bx, by, bw, bh)
 
-        top_boxes.sort(key=lambda b: b[0])
+        # Keep outer header boxes first and ignore small digit/glyph contours nested inside them
+        top_boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
         dedup_top: List[Tuple[int, int, int, int]] = []
         for b in top_boxes:
-            if not any(abs(b[0] - k[0]) < 10 and abs(b[1] - k[1]) < 10 for k in dedup_top):
+            bx, by, bw, bh = b
+            nested = any(
+                kx - 4 <= bx and ky - 4 <= by and (bx + bw) <= (kx + kw + 4) and (by + bh) <= (ky + kh + 4)
+                for kx, ky, kw, kh in dedup_top
+            )
+            if nested:
+                continue
+            if not any(abs(bx - k[0]) < 10 and abs(by - k[1]) < 10 for k in dedup_top):
                 dedup_top.append(b)
+        dedup_top.sort(key=lambda b: b[0])
 
         return dedup_top, photo_box
 
