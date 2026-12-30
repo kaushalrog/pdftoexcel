@@ -279,6 +279,9 @@ class TestStep2AndGridRecovery(unittest.TestCase):
                 self.assertEqual(client.get(f"/api/card-image/{job_id}/p003_c01").status_code, 200)
                 self.assertEqual(client.get(f"/api/download/{job_id}/voters").status_code, 200)
                 self.assertEqual(client.get(f"/api/download/{job_id}/report").status_code, 200)
+                jobs_resp = client.get("/api/jobs")
+                self.assertEqual(jobs_resp.status_code, 200)
+                self.assertTrue(any(j["job_id"] == job_id for j in jobs_resp.json()["jobs"]))
 
                 bnd = client.get(f"/api/download/{job_id}/bundle")
                 self.assertEqual(bnd.status_code, 200)
@@ -314,6 +317,22 @@ class TestStep2AndGridRecovery(unittest.TestCase):
                 self.assertEqual(wb["Voters"].cell(2, 3).value, "RAMA RAO")
             finally:
                 server.jobs_db.pop(job_id, None)
+
+    def test_epic_crop_ignores_right_side_glyph_contours(self):
+        img = Image.new("RGB", (765, 295), "white")
+        draw = ImageDraw.Draw(img)
+        # Left header serial box
+        draw.rectangle([8, 7, 262, 61], outline="black", width=3)
+        # Simulated dark glyph rectangles on top-right EPIC region (x=610..700)
+        draw.rectangle([610, 18, 660, 48], fill="black")
+        draw.rectangle([665, 18, 712, 48], fill="black")
+        cd = VoterCardDetector()
+        crop = cd.crop_card(
+            img,
+            {"card_id": "P005_C05", "page_num": 5, "card_index": 5, "row_idx": 1, "col_idx": 1, "bbox": (0, 0, 765, 295)},
+        )
+        # Full right half (~380px + padding) must stay in epic_image, never sliced at x=712!
+        self.assertGreater(crop.epic_image.width, 320)
 
 
 if __name__ == "__main__":
