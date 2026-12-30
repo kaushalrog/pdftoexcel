@@ -69,19 +69,20 @@ class StatusDetector:
     def detect_deleted_stamp(self, text_crop: Image.Image) -> Tuple[bool, str]:
         """
         Detect whether a diagonal 'DELETED' stamp overlays the text block.
-        Uses thick-stroke distance transform + rotated OCR verification.
+        Uses thick-stroke distance transform (radius >= 4.5px at 2x to reject blurred
+        normal 150 DPI printed text) + rotated OCR verification.
         """
         gray = cv2.cvtColor(np.array(text_crop.convert("RGB")), cv2.COLOR_RGB2GRAY)
         up = cv2.resize(gray, (gray.shape[1] * 2, gray.shape[0] * 2), interpolation=cv2.INTER_LANCZOS4)
         _, inv = cv2.threshold(up, 175, 255, cv2.THRESH_BINARY_INV)
 
         dist = cv2.distanceTransform(inv, cv2.DIST_L2, 5)
-        thick_mask = (dist >= 3.8).astype(np.uint8)
+        thick_mask = (dist >= 4.5).astype(np.uint8)
         thick_pixels = int(thick_mask.sum())
 
-        # Normal voter text at 2x scale has almost no pixels with half-stroke >= 3.8px (typically < 350),
-        # whereas diagonal DELETED stamps have > 3000 thick pixels spanning multiple lines.
-        if thick_pixels < 1500:
+        # Clean 150 DPI & 300 DPI cards stay under ~2000px at >=4.5px half-width,
+        # whereas diagonal DELETED stamps exceed 6000px and span multiple lines.
+        if thick_pixels < 2200:
             return False, ""
 
         ys, xs = np.where(thick_mask > 0)
@@ -90,14 +91,15 @@ class StatusDetector:
         if span_h < 0.25 or span_w < 0.18:
             return False, ""
 
-        # Confirm diagonal DELETED text by rotating -35 deg
+        # Confirm diagonal DELETED text at both tilt orientations
         try:
             h, w = up.shape
-            m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), -35.0, 1.0)
-            rot = cv2.warpAffine(up, m, (w, h), borderValue=255)
-            rtxt = pytesseract.image_to_string(Image.fromarray(rot), lang="eng", config="--psm 11").upper()
-            if "DELET" in rtxt or "ELET" in rtxt or "DELE" in rtxt:
-                return True, f"Diagonal DELETED stamp confirmed (thick_px={thick_pixels})"
+            for ang in (35.0, -35.0):
+                m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), ang, 1.0)
+                rot = cv2.warpAffine(up, m, (w, h), borderValue=255)
+                rtxt = pytesseract.image_to_string(Image.fromarray(rot), lang="eng", config="--psm 11").upper()
+                if "DELET" in rtxt or "ELET" in rtxt or "DELE" in rtxt:
+                    return True, f"Diagonal DELETED stamp confirmed (thick_px={thick_pixels})"
         except Exception:
             pass
 
