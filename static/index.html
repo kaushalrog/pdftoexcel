@@ -125,12 +125,13 @@
             <div class="metric-card">
               <span class="metric-label">Deleted</span>
               <span class="metric-val" style="color:#F87171;" id="metricDeleted">0</span>
-              <span class="metric-sub">Kept as DELETED</span>
+              <span class="metric-sub">Excluded to report</span>
             </div>
           </div>
 
           <div class="download-action-bar">
-            <button type="button" class="btn btn-success" id="downloadVotersBtn">Download Excel Workbook (.xlsx)</button>
+            <button type="button" class="btn btn-success" id="downloadVotersBtn">Download voters.xlsx (7 Columns)</button>
+            <button type="button" class="btn btn-secondary" id="downloadReportBtn">Download verification_report.xlsx</button>
             <button type="button" class="btn btn-secondary hidden" id="downloadBatchZipBtn">Download Batch ZIP</button>
           </div>
         </div>
@@ -162,7 +163,7 @@
       <div class="table-header-row">
         <div>
           <h2>Review Screen &amp; Inline Verification Editor (<span id="activeFileNameLabel">-</span>)</h2>
-          <p class="section-desc">Click any row to view its printed card image on the right. Edit any cell inline or change Status (`OK`, `REVIEW`, `DELETED`), then click <strong>Save &amp; Download Updated Excel</strong>.</p>
+          <p class="section-desc">Click any row to view its printed card image. `voters.xlsx` exports the 7 active columns (Father Name only when label is Father; DELETED entries excluded to `verification_report.xlsx`).</p>
         </div>
         <div class="table-actions">
           <button type="button" class="btn btn-save" id="saveEditedBtn">Save &amp; Export Updated Excel</button>
