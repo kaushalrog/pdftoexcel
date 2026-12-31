@@ -50,8 +50,18 @@ def test_step5_agent_produces_verified_workbook_when_all_cells_resolved(tmp_path
     wb_r.save(str(rep_path))
 
     out_dir = tmp_path / "verified_out"
+    progress_events = []
     agent = ReverseCrossVerificationAgent()
-    res = agent.run(pdf_path=pdf_path, voters_xlsx_path=voters_path, output_dir=out_dir, report_xlsx_path=rep_path)
+    res = agent.run(
+        pdf_path=pdf_path,
+        voters_xlsx_path=voters_path,
+        output_dir=out_dir,
+        report_xlsx_path=rep_path,
+        progress_callback=lambda st, pct, msg: progress_events.append((st, pct, msg)),
+    )
+
+    step3_pcts = [p for st, p, _ in progress_events if st == "AGENT_STEP3"]
+    assert len(step3_pcts) >= 2 and step3_pcts[-1] > step3_pcts[0] >= 55.0
 
     assert res["verdict"] == "VERIFIED"
     assert res["reconcile"]["blank_cells_before"] == 1
