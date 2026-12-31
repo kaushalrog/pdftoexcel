@@ -93,7 +93,7 @@ def build_work_list(
 
     # 3. Load extraction verification_report.xlsx metadata if available
     page_logs_by_no: Dict[int, Dict[str, Any]] = {}
-    doubtful_by_ser_col: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    doubtful_by_ser_col: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     doubtful_by_epic_col: Dict[Tuple[str, str], Dict[str, Any]] = {}
     deleted_serials: Set[int] = set()
     deleted_rows: List[Dict[str, Any]] = []
@@ -101,10 +101,14 @@ def build_work_list(
     non_father_epics: Set[str] = set()
     summary_expected: Dict[str, Optional[int]] = {}
     summary_extracted: Dict[str, Optional[int]] = {}
+    has_page_log_sheet = False
+    is_agent_report = False
 
     if report_xlsx_path.exists():
         wb_r = openpyxl.load_workbook(str(report_xlsx_path), read_only=True)
+        is_agent_report = ("Human Review Queue" in wb_r.sheetnames) or ("Changes Log" in wb_r.sheetnames)
         if "Page & Supplement Log" in wb_r.sheetnames:
+            has_page_log_sheet = True
             for row in list(wb_r["Page & Supplement Log"].iter_rows(values_only=True))[1:]:
                 if not row or row[0] is None:
                     continue
@@ -129,7 +133,7 @@ def build_work_list(
                     "card_index": row[1],
                     "serial_no": ser_str,
                     "voter_id": _clean_str(row[3]),
-                    "crop_image_path": _clean_str(row[12]) if len(row) > 12 else "",
+                    "crop_image_path": _clean_str(row[12]) if len(row) > 12 else (_clean_str(row[4]) if len(row) == 5 else ""),
                 })
         if "Non-Father Relations" in wb_r.sheetnames:
             for row in list(wb_r["Non-Father Relations"].iter_rows(values_only=True))[1:]:
@@ -141,6 +145,12 @@ def build_work_list(
                     non_father_serials.add(s)
                 if e:
                     non_father_epics.add(e)
+        elif "Non-Father Relations (N/A Blank)" in wb_r.sheetnames:
+            for row in list(wb_r["Non-Father Relations (N/A Blank)"].iter_rows(values_only=True))[1:]:
+                if row and row[0] is not None:
+                    s = _clean_str(row[0])
+                    if s:
+                        non_father_serials.add(s)
         if "Doubtful Cells & Crops" in wb_r.sheetnames:
             for row in list(wb_r["Doubtful Cells & Crops"].iter_rows(values_only=True))[1:]:
                 if not row or row[0] is None:
@@ -159,13 +169,31 @@ def build_work_list(
                 }
                 if ser:
                     doubtful_by_ser_col.setdefault((ser, col_n), []).append(entry)
+        elif "Human Review Queue" in wb_r.sheetnames:
+            for row in list(wb_r["Human Review Queue"].iter_rows(values_only=True))[1:]:
+                if not row or row[0] is None:
+                    continue
+                ser = _clean_str(row[3])
+                col_n = _clean_str(row[4])
+                entry = {
+                    "page_no": int(row[1]) if row[1] is not None and str(row[1]).isdigit() else None,
+                    "card_index": int(row[2]) if row[2] is not None and str(row[2]).isdigit() else None,
+                    "serial_no": ser,
+                    "column_name": col_n,
+                    "excel_value": _clean_str(row[5]),
+                    "all_readings": _clean_str(row[8]) if len(row) > 8 else "",
+                    "reason": _clean_str(row[7]) if len(row) > 7 else "",
+                    "crop_image_path": "",
+                }
+                if ser:
+                    doubtful_by_ser_col.setdefault((ser, col_n), []).append(entry)
         if "Summary & Checks" in wb_r.sheetnames:
             in_counts = False
             for row in wb_r["Summary & Checks"].iter_rows(values_only=True):
                 if not row or row[0] is None:
                     continue
                 k = str(row[0]).strip()
-                if k == "Summary Count Metric":
+                if k in ("Summary Count Metric", "Summary Metric"):
                     in_counts = True
                     continue
                 if in_counts:
@@ -198,8 +226,10 @@ def build_work_list(
     main_roll_shortfall = (mother_exp_check is not None and sum_grid_cards < mother_exp_check)
     add_roll_shortfall = (add_exp_check is not None and sum_add_cards < add_exp_check)
 
-    # Track non-contiguous pages (failed, skipped, empty grid, high skew, or card shortfall vs summary)
-    for pno in range(1, total_pdf_pages + 1):
+    # Track non-contiguous pages only when page logs are present or Excel itself is empty
+    # (prevents spurious full-PDF rescan when reading a Step 5 workbook or standalone voters.xlsx).
+    check_pages_range = range(1, total_pdf_pages + 1) if (has_page_log_sheet or not excel_rows) else ()
+    for pno in check_pages_range:
         plog = page_logs_by_no.get(pno)
         if plog is None:
             pages_with_problems.add(pno)
