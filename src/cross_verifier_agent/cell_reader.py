@@ -83,6 +83,7 @@ def run_cell_reverification_loop(
     human_protected_keys: Optional[Set[Tuple[str, str]]] = None,
     max_attempts: int = 5,
     max_items: Optional[int] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[CellChangeRecord], List[HumanQueueEntry], Dict[str, Any]]:
     """
     Execute Step 3 (+ optional Step 4 VLM in attempt 5):
@@ -126,6 +127,32 @@ def run_cell_reverification_loop(
                 page_bboxes.pop(oldest, None)
         return page_renders[pk], page_bboxes[pk].get(card_idx)
 
+    # Memoize identical (page, card, dpi, zone, engine, variant, psm) OCR reads across fields on the same card
+    ocr_memo: Dict[Tuple[int, int, int, str, str, str, Optional[int]], Tuple[str, float]] = {}
+
+    def run_card_ocr(
+        page_img: Image.Image,
+        bbox: Tuple[int, int, int, int],
+        pno: int,
+        cidx: int,
+        use_dpi: int,
+        zone_name: str,
+        zone_type: str,
+        engine: str,
+        variant: str,
+        psm: Optional[int] = None,
+        pad_px: int = 8,
+    ) -> Tuple[str, float]:
+        mk = (pno, cidx, use_dpi, zone_name, engine, variant, psm)
+        if mk in ocr_memo:
+            return ocr_memo[mk]
+        z_img = tools.crop_zone(page_img, bbox, zone_name, pad_px=pad_px)
+        res_ocr = tools.run_ocr(z_img, zone_type, engine, variant, psm=psm)
+        if len(ocr_memo) > 1024:
+            ocr_memo.clear()
+        ocr_memo[mk] = res_ocr
+        return res_ocr
+
     # Load resumable checkpoint if present
     done_state: Dict[str, Any] = {}
     if checkpoint_path and checkpoint_path.exists():
@@ -145,10 +172,19 @@ def run_cell_reverification_loop(
     if max_items is not None:
         cell_items = cell_items[:max_items]
 
+    total_cell_items = len(cell_items)
+
     # Map duplicate/out-of-range serials + missing serials for validation awareness
     # Keep already-updated target row objects current during loop
     for idx_it, item in enumerate(cell_items):
         col_name = item.column_name or ""
+        if progress_callback:
+            progress_callback(
+                idx_it + 1,
+                total_cell_items,
+                f"Page {item.page_no or '-'} · Card {item.card_index or '-'} · {col_name or 'Cell'} "
+                f"(Resolved {stats['resolved_by_ocr'] + stats['resolved_by_vlm']} · Queue {stats['sent_to_human']})",
+            )
         if not col_name:
             continue
 
@@ -251,95 +287,73 @@ def run_cell_reverification_loop(
             method_reads: List[Tuple[str, str]] = []
             if col_name == "Serial No":
                 if attempt_no == 1:
-                    zw = tools.crop_zone(page_img, bbox, "serial_wide", pad_px=8)
-                    zt = tools.crop_zone(page_img, bbox, "serial", pad_px=4)
-                    method_reads.append(("tess_wide_clean", tools.run_ocr(zw, "serial", "tesseract", "enlarge_3x_clean", psm=7)[0]))
-                    method_reads.append(("rapid_wide_clean", tools.run_ocr(zw, "serial", "rapidocr", "enlarge_3x_clean")[0]))
-                    method_reads.append(("rapid_tight_clean", tools.run_ocr(zt, "serial", "rapidocr", "enlarge_3x_clean")[0]))
+                    method_reads.append(("tess_wide_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial_wide", "serial", "tesseract", "enlarge_3x_clean", psm=7, pad_px=8)[0]))
+                    method_reads.append(("rapid_wide_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial_wide", "serial", "rapidocr", "enlarge_3x_clean", pad_px=8)[0]))
+                    method_reads.append(("rapid_tight_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial", "serial", "rapidocr", "enlarge_3x_clean", pad_px=4)[0]))
                 elif attempt_no == 2:
-                    zw = tools.crop_zone(page_img, bbox, "serial_wide", pad_px=10)
-                    zt = tools.crop_zone(page_img, bbox, "serial", pad_px=4)
-                    method_reads.append(("tess_wide_otsu", tools.run_ocr(zw, "serial", "tesseract", "otsu_binary", psm=8)[0]))
-                    method_reads.append(("tess_tight_otsu", tools.run_ocr(zt, "serial", "tesseract", "otsu_binary", psm=8)[0]))
+                    method_reads.append(("tess_wide_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial_wide", "serial", "tesseract", "otsu_binary", psm=8, pad_px=10)[0]))
+                    method_reads.append(("tess_tight_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial", "serial", "tesseract", "otsu_binary", psm=8, pad_px=4)[0]))
                 elif attempt_no == 3:
-                    zt = tools.crop_zone(page_img, bbox, "serial", pad_px=4)
-                    method_reads.append(("tess_tight_clahe", tools.run_ocr(zt, "serial", "tesseract", "clahe_sharp_3x", psm=7)[0]))
-                    method_reads.append(("rapid_tight_clahe", tools.run_ocr(zt, "serial", "rapidocr", "clahe_sharp_3x")[0]))
+                    method_reads.append(("tess_tight_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial", "serial", "tesseract", "clahe_sharp_3x", psm=7, pad_px=4)[0]))
+                    method_reads.append(("rapid_tight_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial", "serial", "rapidocr", "clahe_sharp_3x", pad_px=4)[0]))
                 elif attempt_no == 4:
-                    zw = tools.crop_zone(page_img, bbox, "serial_wide", pad_px=12)
-                    method_reads.append(("tess_stamp_clean", tools.run_ocr(zw, "serial", "tesseract", "stamp_clean_3x", psm=6)[0]))
+                    method_reads.append(("tess_stamp_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial_wide", "serial", "tesseract", "stamp_clean_3x", psm=6, pad_px=12)[0]))
                 elif attempt_no == 5:
-                    zw = tools.crop_zone(page_img, bbox, "serial_wide", pad_px=12)
-                    method_reads.append(("tess_zoom_psm6", tools.run_ocr(zw, "serial", "tesseract", "clahe_sharp_3x", psm=6)[0]))
+                    method_reads.append(("tess_zoom_psm6", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "serial_wide", "serial", "tesseract", "clahe_sharp_3x", psm=6, pad_px=12)[0]))
 
             elif col_name == "Voter ID":
                 if attempt_no == 1:
-                    zw = tools.crop_zone(page_img, bbox, "epic_wide", pad_px=8)
-                    zt = tools.crop_zone(page_img, bbox, "epic", pad_px=4)
-                    method_reads.append(("tess_epic_wide", tools.run_ocr(zw, "epic", "tesseract", "enlarge_3x_clean", psm=7)[0]))
-                    method_reads.append(("rapid_epic_wide", tools.run_ocr(zw, "epic", "rapidocr", "enlarge_3x_clean")[0]))
-                    method_reads.append(("rapid_epic_tight", tools.run_ocr(zt, "epic", "rapidocr", "enlarge_3x_clean")[0]))
+                    method_reads.append(("tess_epic_wide", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic_wide", "epic", "tesseract", "enlarge_3x_clean", psm=7, pad_px=8)[0]))
+                    method_reads.append(("rapid_epic_wide", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic_wide", "epic", "rapidocr", "enlarge_3x_clean", pad_px=8)[0]))
+                    method_reads.append(("rapid_epic_tight", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic", "epic", "rapidocr", "enlarge_3x_clean", pad_px=4)[0]))
                 elif attempt_no == 2:
-                    zw = tools.crop_zone(page_img, bbox, "epic_wide", pad_px=10)
-                    zt = tools.crop_zone(page_img, bbox, "epic", pad_px=4)
-                    method_reads.append(("tess_epic_otsu", tools.run_ocr(zw, "epic", "tesseract", "otsu_binary", psm=8)[0]))
-                    method_reads.append(("tess_epic_tight_otsu", tools.run_ocr(zt, "epic", "tesseract", "otsu_binary", psm=7)[0]))
+                    method_reads.append(("tess_epic_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic_wide", "epic", "tesseract", "otsu_binary", psm=8, pad_px=10)[0]))
+                    method_reads.append(("tess_epic_tight_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic", "epic", "tesseract", "otsu_binary", psm=7, pad_px=4)[0]))
                 elif attempt_no == 3:
-                    zt = tools.crop_zone(page_img, bbox, "epic", pad_px=4)
-                    method_reads.append(("tess_epic_clahe", tools.run_ocr(zt, "epic", "tesseract", "clahe_sharp_3x", psm=7)[0]))
-                    method_reads.append(("rapid_epic_clahe", tools.run_ocr(zt, "epic", "rapidocr", "clahe_sharp_3x")[0]))
+                    method_reads.append(("tess_epic_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic", "epic", "tesseract", "clahe_sharp_3x", psm=7, pad_px=4)[0]))
+                    method_reads.append(("rapid_epic_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic", "epic", "rapidocr", "clahe_sharp_3x", pad_px=4)[0]))
                 elif attempt_no == 4:
-                    zw = tools.crop_zone(page_img, bbox, "epic_wide", pad_px=10)
-                    method_reads.append(("tess_epic_stamp", tools.run_ocr(zw, "epic", "tesseract", "stamp_clean_3x", psm=6)[0]))
+                    method_reads.append(("tess_epic_stamp", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic_wide", "epic", "tesseract", "stamp_clean_3x", psm=6, pad_px=10)[0]))
                 elif attempt_no == 5:
-                    zw = tools.crop_zone(page_img, bbox, "epic_wide", pad_px=12)
-                    method_reads.append(("tess_epic_zoom", tools.run_ocr(zw, "epic", "tesseract", "adaptive_mean", psm=7)[0]))
+                    method_reads.append(("tess_epic_zoom", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "epic_wide", "epic", "tesseract", "adaptive_mean", psm=7, pad_px=12)[0]))
 
             elif col_name in ("Gender", "Age"):
                 strip_name = "gender_strip" if col_name == "Gender" else "age_strip"
                 extract_key = "raw_gender_text" if col_name == "Gender" else "age"
                 if attempt_no == 1:
-                    z = tools.crop_zone(page_img, bbox, strip_name)
-                    zd = tools.crop_zone(page_img, bbox, "details")
-                    td, _ = tools.run_ocr(zd, "details", "tesseract", "enlarge_3x_clean", psm=6)
+                    td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "enlarge_3x_clean", psm=6)
                     ext = extractor.parse_text_block(td)
-                    rd, _ = tools.run_ocr(zd, "details", "rapidocr", "enlarge_3x_clean")
+                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
                     ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_clean", str(ext.get(extract_key) or "")))
                     method_reads.append(("rapid_details_clean", str(ext_r.get(extract_key) or "")))
-                    method_reads.append((f"tess_{strip_name}_clean", tools.run_ocr(z, "line", "tesseract", "enlarge_3x_clean", psm=7)[0]))
+                    method_reads.append((f"tess_{strip_name}_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "enlarge_3x_clean", psm=7)[0]))
                 elif attempt_no == 2:
-                    z = tools.crop_zone(page_img, bbox, strip_name)
-                    zd = tools.crop_zone(page_img, bbox, "details")
-                    td, _ = tools.run_ocr(zd, "details", "tesseract", "otsu_binary", psm=6)
+                    td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "otsu_binary", psm=6)
                     ext = extractor.parse_text_block(td)
-                    rd, _ = tools.run_ocr(zd, "details", "rapidocr", "otsu_binary")
+                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "otsu_binary")
                     ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_otsu", str(ext.get(extract_key) or "")))
                     method_reads.append(("rapid_details_otsu", str(ext_r.get(extract_key) or "")))
-                    method_reads.append((f"tess_{strip_name}_otsu", tools.run_ocr(z, "line", "tesseract", "otsu_binary", psm=6)[0]))
+                    method_reads.append((f"tess_{strip_name}_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "otsu_binary", psm=6)[0]))
                 elif attempt_no == 3:
-                    zd = tools.crop_zone(page_img, bbox, "details")
-                    td, _ = tools.run_ocr(zd, "details", "tesseract", "clahe_sharp_3x", psm=6)
+                    td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "clahe_sharp_3x", psm=6)
                     ext = extractor.parse_text_block(td)
-                    z = tools.crop_zone(page_img, bbox, strip_name)
                     method_reads.append(("tess_details_clahe", str(ext.get(extract_key) or "")))
-                    method_reads.append((f"rapid_{strip_name}_clahe", tools.run_ocr(z, "line", "rapidocr", "clahe_sharp_3x")[0]))
+                    method_reads.append((f"rapid_{strip_name}_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "rapidocr", "clahe_sharp_3x")[0]))
                 elif attempt_no == 4:
-                    z = tools.crop_zone(page_img, bbox, "details")
-                    txt, _ = tools.run_ocr(z, "details", "tesseract", "stamp_clean_3x", psm=6)
+                    txt, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "stamp_clean_3x", psm=6)
                     ext = extractor.parse_text_block(txt)
                     val_d = ext.get("raw_gender_text") or "" if col_name == "Gender" else (str(ext.get("age")) if ext.get("age") else ext.get("raw_age_text") or "")
                     method_reads.append(("tess_details_stamp", val_d))
-                    txt_ad, _ = tools.run_ocr(z, "details", "tesseract", "adaptive_mean", psm=6)
+                    txt_ad, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "adaptive_mean", psm=6)
                     ext_ad = extractor.parse_text_block(txt_ad)
                     val_ad = ext_ad.get("raw_gender_text") or "" if col_name == "Gender" else (str(ext_ad.get("age")) if ext_ad.get("age") else ext_ad.get("raw_age_text") or "")
                     method_reads.append(("tess_details_adaptive", val_ad))
                 elif attempt_no == 5:
-                    zd = tools.crop_zone(page_img, bbox, "details")
-                    tdz, _ = tools.run_ocr(zd, "details", "tesseract", "enlarge_3x_clean", psm=6)
+                    tdz, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "enlarge_3x_clean", psm=6)
                     ext_z = extractor.parse_text_block(tdz)
-                    rd, _ = tools.run_ocr(zd, "details", "rapidocr", "clahe_sharp_3x")
+                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "clahe_sharp_3x")
                     ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_zoom", str(ext_z.get(extract_key) or "")))
                     method_reads.append(("rapid_details_zoom", str(ext_r.get(extract_key) or "")))
@@ -349,39 +363,34 @@ def run_cell_reverification_loop(
                 key_name = _RELATION_MAP.get(col_name, "name")
                 strip_map = {"Name": "name_strip", "Father Name": "father_strip", "House No": "house_strip"}
                 if attempt_no == 1:
-                    z = tools.crop_zone(page_img, bbox, "details")
-                    t1, _ = tools.run_ocr(z, "details", "tesseract", "enlarge_3x_clean", psm=6)
+                    t1, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "enlarge_3x_clean", psm=6)
                     ext = extractor.parse_text_block(t1)
                     if col_name == "Father Name" and ext.get("relationship_type") and ext["relationship_type"] != RelationshipEnum.FATHER:
                         item.resolved = True
                         item.action_taken = "Confirmed non-Father card; Father Name stays blank"
                         non_father_serials.add(ser_key)
                         break
-                    r1, _ = tools.run_ocr(z, "details", "rapidocr", "enlarge_3x_clean")
+                    r1, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
                     ext_r1 = extractor.parse_text_block(r1)
                     method_reads.append(("tess_details_clean", str(ext.get(key_name) or "")))
                     method_reads.append(("rapid_details_clean", str(ext_r1.get(key_name) or "")))
                 elif attempt_no == 2:
-                    z = tools.crop_zone(page_img, bbox, "details")
-                    t2, _ = tools.run_ocr(z, "details", "tesseract", "otsu_binary", psm=6)
+                    t2, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "otsu_binary", psm=6)
                     ext2 = extractor.parse_text_block(t2)
-                    r2, _ = tools.run_ocr(z, "details", "rapidocr", "otsu_binary")
+                    r2, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "otsu_binary")
                     ext_r2 = extractor.parse_text_block(r2)
                     method_reads.append(("tess_details_otsu", str(ext2.get(key_name) or "")))
                     method_reads.append(("rapid_details_otsu", str(ext_r2.get(key_name) or "")))
                 elif attempt_no == 3:
-                    z = tools.crop_zone(page_img, bbox, "details")
-                    t3, _ = tools.run_ocr(z, "details", "tesseract", "clahe_sharp_3x", psm=6)
+                    t3, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "clahe_sharp_3x", psm=6)
                     ext3 = extractor.parse_text_block(t3)
                     method_reads.append(("tess_details_clahe", str(ext3.get(key_name) or "")))
                 elif attempt_no == 4:
-                    z = tools.crop_zone(page_img, bbox, "details")
-                    t4, _ = tools.run_ocr(z, "details", "tesseract", "stamp_clean_3x", psm=6)
+                    t4, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "stamp_clean_3x", psm=6)
                     ext4 = extractor.parse_text_block(t4)
                     method_reads.append(("tess_details_stamp", str(ext4.get(key_name) or "")))
                 elif attempt_no == 5:
-                    z_strip = tools.crop_zone(page_img, bbox, strip_map.get(col_name, "details"))
-                    rt, _ = tools.run_ocr(z_strip, "line", "rapidocr", "clahe_sharp_3x")
+                    rt, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_map.get(col_name, "details"), "line", "rapidocr", "clahe_sharp_3x")
                     if ":" in rt:
                         rt = rt.split(":", 1)[1]
                     method_reads.append(("rapid_strip_zoom", rt))
