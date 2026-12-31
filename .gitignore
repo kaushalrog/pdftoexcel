@@ -45,6 +45,12 @@ crops/
 debug/
 debug_images/
 samples/
+/data/
+/ground_truth/
+/training/
+/review_feedback/
+/models/
+/logs/
 test_output/
 test_real_output/
 test_speed_output/
@@ -57,3 +63,8 @@ scratch_*.py
 *.jpeg
 *.log
 *.tmp
+*.db
+*.sqlite
+*.sqlite3
+*.pt
+*.onnx
