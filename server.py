@@ -284,6 +284,26 @@ def _run_reverse_verify_job(job_id: str):
         res_cur["pages_involved"] = rec_summary.get("failing_pages", [])
         res_cur["flagged_count"] = len(agent_res.get("human_queue", []))
         res_cur["valid_records_count"] = rec_summary.get("active_rows", res_cur.get("valid_records_count", 0))
+        res_cur["deleted_count"] = rec_summary.get("deleted_rows", res_cur.get("deleted_count", 0))
+        ec = rec_summary.get("extracted_counts") or {}
+        res_cur["extracted_totals"] = {
+            **(res_cur.get("extracted_totals") or {}),
+            "deletions_total": ec.get("Deletions Total", res_cur.get("deleted_count", 0)),
+            "net_male": ec.get("Net Male", 0),
+            "net_female": ec.get("Net Female", 0),
+            "net_third_gender": ec.get("Net Third Gender", 0),
+            "net_total": ec.get("Net Total Electors", rec_summary.get("active_rows", 0)),
+        }
+        res_cur["checkpoints"] = [
+            {
+                "name": c["check"],
+                "status": c["result"],
+                "passed": c["result"] == "PASS",
+                "details": c["details"],
+                "pages_involved": rec_summary.get("failing_pages", []) if c["result"] == "FAIL" else [],
+            }
+            for c in rec_summary.get("checks", [])
+        ]
         res_cur["voters_verified_file"] = agent_res["voters_verified_path"]
         res_cur["report_file"] = agent_res["verification_report_path"]
         res_cur["agent_summary"] = rec_summary
@@ -642,6 +662,8 @@ async def start_reverse_verification(job_id: str):
     if job_id not in jobs_db:
         raise HTTPException(status_code=404, detail="Job ID not found.")
     job = jobs_db[job_id]
+    if job["status"] == "processing":
+        return JSONResponse({"job_id": job_id, "status": "processing", "message": "Reverse cross-verification already running"})
     if job["status"] != "completed" or not job.get("result"):
         raise HTTPException(status_code=400, detail="Job must complete extraction before reverse cross-verification.")
     thread = threading.Thread(target=_run_reverse_verify_job, args=(job_id,), daemon=True)
