@@ -78,9 +78,19 @@ def test_step5_agent_produces_verified_workbook_when_all_cells_resolved(tmp_path
     wb_ver.close()
 
     wb_rep = openpyxl.load_workbook(out_dir / "verification_report.xlsx")
-    for sh in ("Summary & Checks", "Changes Log", "Human Review Queue", "Page & Card Recovery"):
+    for sh in ("Summary & Checks", "Changes Log", "Human Review Queue", "Page & Card Recovery", "Page & Supplement Log"):
         assert sh in wb_rep.sheetnames
     wb_rep.close()
+
+    # Re-running Step 1-5 on the agent's own output must be fast & idempotent (not spuriously flag pages)
+    res_rerun = agent.run(
+        pdf_path=pdf_path,
+        voters_xlsx_path=out_dir / "voters_verified.xlsx",
+        output_dir=out_dir,
+        report_xlsx_path=out_dir / "verification_report.xlsx",
+    )
+    assert res_rerun["verdict"] == "VERIFIED"
+    assert res_rerun["work_list_before"]["category_counts"].get("Page failed or skipped", 0) == 0
 
 
 def test_server_reverse_verify_endpoints_return_404_on_missing_and_stream_verified_workbook(tmp_path):
