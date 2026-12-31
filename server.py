@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 
 from src.cross_verifier import CrossVerifier
+from src.cross_verifier_agent.agent import ReverseCrossVerificationAgent
 from src.models import (
     DeletedEntryLog,
     ElectorStatus,
@@ -162,6 +163,7 @@ def _run_job(job_id: str):
             "records": ui_records,
             "output_file": str(voters_file),
             "report_file": str(report_file),
+            "voters_verified_file": None,
         }
     except Exception as e:
         import traceback
@@ -170,6 +172,130 @@ def _run_job(job_id: str):
         job["error"] = str(e)
         job["progress"]["stage"] = "FAILED"
         job["progress"]["message"] = f"Extraction failed: {e}"
+
+
+def _run_reverse_verify_job(job_id: str):
+    job = jobs_db[job_id]
+    try:
+        job["status"] = "processing"
+        res_cur = job.get("result") or {}
+        pdf_path = Path(job["pdf_path"])
+        out_dir = Path(job["output_dir"])
+        voters_in = Path(res_cur["output_file"])
+        report_in = Path(res_cur.get("report_file") or (out_dir / "verification_report.xlsx"))
+        protected = set(job.get("human_protected_keys") or set())
+
+        def prog_cb(stage: str, pct: float, msg: str):
+            job["progress"] = {
+                "stage": stage,
+                "current": int(pct),
+                "total": 100,
+                "percentage": float(pct),
+                "message": msg,
+            }
+
+        agent = ReverseCrossVerificationAgent()
+        agent_res = agent.run(
+            pdf_path=pdf_path,
+            voters_xlsx_path=voters_in,
+            output_dir=out_dir,
+            report_xlsx_path=report_in if report_in.exists() else None,
+            human_protected_keys=protected,
+            resume=True,
+            progress_callback=prog_cb,
+        )
+
+        # Sync updated rows back to pipeline_records & UI table
+        by_ser_or_xl = {}
+        for chg in agent_res.get("changes", []):
+            if chg.get("status") == "UPDATED":
+                by_ser_or_xl[(chg.get("page_no"), chg.get("card_index"), chg["column_name"])] = chg["new_value"]
+                if chg.get("serial_no"):
+                    by_ser_or_xl[("ser", chg["serial_no"], chg["column_name"])] = chg["new_value"]
+
+        hq_by_pos: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
+        col_to_ui = {
+            "Serial No": "serial_no",
+            "Voter ID": "voter_id",
+            "Name": "name",
+            "Father Name": "father_name",
+            "House No": "house_no",
+            "Age": "age",
+            "Gender": "gender",
+        }
+        for h in agent_res.get("human_queue", []):
+            ui_k = col_to_ui.get(h["column_name"], h["column_name"])
+            hq_by_pos.setdefault((h.get("page_no"), h.get("card_index")), {})[ui_k] = {
+                "column": h["column_name"],
+                "readings": h.get("all_readings", ""),
+                "reason": h.get("reason", ""),
+            }
+
+        for rec in job.get("pipeline_records", []):
+            if rec.status == ElectorStatus.DELETED:
+                continue
+            for col_name in ("Serial No", "Voter ID", "Name", "Father Name", "House No", "Age", "Gender"):
+                nv = by_ser_or_xl.get((rec.page_no, rec.card_index, col_name)) or by_ser_or_xl.get(("ser", str(rec.serial_number or ""), col_name))
+                if nv is not None:
+                    if col_name == "Serial No" and str(nv).isdigit():
+                        rec.raw_serial_text = str(nv)
+                        rec.serial_number = int(nv)
+                    elif col_name == "Voter ID":
+                        rec.voter_id = str(nv)
+                    elif col_name == "Name":
+                        rec.name = str(nv)
+                    elif col_name == "Father Name":
+                        rec.father_name = str(nv)
+                        if rec.relationship_type == RelationshipEnum.FATHER:
+                            rec.relative_name = str(nv)
+                    elif col_name == "House No":
+                        rec.house_no = str(nv)
+                    elif col_name == "Age" and str(nv).isdigit():
+                        rec.raw_age_text = str(nv)
+                        rec.age = int(nv)
+                    elif col_name == "Gender":
+                        rec.raw_gender_text = str(nv)
+                        rec.gender = GenderEnum.MALE if nv == "Male" else (GenderEnum.FEMALE if nv == "Female" else (GenderEnum.THIRD if nv == "Third Gender" else rec.gender))
+
+            flags = hq_by_pos.get((rec.page_no, rec.card_index), {})
+            if flags:
+                rec.status = ElectorStatus.REVIEW
+                rec.review_reasons = [f"{v['column']}: {v['reason']}" for v in flags.values()]
+            else:
+                rec.status = ElectorStatus.OK
+                rec.review_reasons = []
+
+        ui_records = []
+        for rec in job.get("pipeline_records", []):
+            d_dict = _record_to_ui_dict(rec)
+            d_dict["doubtful_cols"] = hq_by_pos.get((rec.page_no, rec.card_index), {})
+            ui_records.append(d_dict)
+
+        rec_summary = agent_res["reconcile"]
+        job["status"] = "completed"
+        job["progress"] = {
+            "stage": "COMPLETED",
+            "current": 100,
+            "total": 100,
+            "percentage": 100.0,
+            "message": f"Reverse Cross-Verify Complete ({agent_res['verdict']})",
+        }
+        res_cur["verification_status"] = agent_res["verdict"]
+        res_cur["pages_involved"] = rec_summary.get("failing_pages", [])
+        res_cur["flagged_count"] = len(agent_res.get("human_queue", []))
+        res_cur["valid_records_count"] = rec_summary.get("active_rows", res_cur.get("valid_records_count", 0))
+        res_cur["voters_verified_file"] = agent_res["voters_verified_path"]
+        res_cur["report_file"] = agent_res["verification_report_path"]
+        res_cur["agent_summary"] = rec_summary
+        res_cur["agent_changes_count"] = len(agent_res.get("changes", []))
+        res_cur["records"] = ui_records
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        job["status"] = "completed"  # Restore job accessibility while reporting error
+        job["error"] = f"Reverse verify error: {e}"
+        job["progress"]["stage"] = "AGENT_ERROR"
+        job["progress"]["message"] = f"Reverse verification error: {e}"
 
 
 def _run_batch_worker(batch_id: str, job_ids: List[str]):
@@ -394,6 +520,13 @@ async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
         st_str = str(row.get("status") or "OK").strip().upper()
         if st_str in ("OK", "REVIEW", "DELETED"):
             rec.status = ElectorStatus(st_str)
+        if rec.status == ElectorStatus.OK:
+            locks = job.setdefault("human_protected_keys", set())
+            for cname in ("Serial No", "Voter ID", "Name", "Father Name", "House No", "Age", "Gender"):
+                if rec.raw_serial_text:
+                    locks.add((rec.raw_serial_text, cname))
+                if rec.voter_id:
+                    locks.add((rec.voter_id, cname))
         rec.review_reasons = [s.strip() for s in str(row.get("review_reason") or "").split(";") if s.strip()] if rec.status != ElectorStatus.OK else []
         updated_records.append(rec)
 
@@ -503,9 +636,22 @@ async def save_edited_records(job_id: str, payload: Dict[str, Any] = Body(...)):
     })
 
 
+@app.post("/api/reverse-verify/{job_id}")
+async def start_reverse_verification(job_id: str):
+    """Run controlled Reverse Cross-Verification Agent on an existing completed job."""
+    if job_id not in jobs_db:
+        raise HTTPException(status_code=404, detail="Job ID not found.")
+    job = jobs_db[job_id]
+    if job["status"] != "completed" or not job.get("result"):
+        raise HTTPException(status_code=400, detail="Job must complete extraction before reverse cross-verification.")
+    thread = threading.Thread(target=_run_reverse_verify_job, args=(job_id,), daemon=True)
+    thread.start()
+    return JSONResponse({"job_id": job_id, "status": "processing", "message": "Reverse cross-verification started"})
+
+
 @app.get("/api/download/{job_id}/{file_type}")
 async def download_file(job_id: str, file_type: str):
-    """Download voters.xlsx, verification_report.xlsx, or a ZIP bundle containing both."""
+    """Download voters.xlsx, voters_verified.xlsx, verification_report.xlsx, or ZIP bundle."""
     if job_id not in jobs_db:
         raise HTTPException(status_code=404, detail="Job ID not found.")
 
@@ -514,6 +660,7 @@ async def download_file(job_id: str, file_type: str):
         raise HTTPException(status_code=400, detail="Job is not completed yet.")
 
     xlsx_path = Path(job["result"]["output_file"])
+    verified_path = Path(job["result"].get("voters_verified_file") or (xlsx_path.parent / "voters_verified.xlsx"))
     report_path = Path(job["result"].get("report_file") or (xlsx_path.parent / "verification_report.xlsx"))
 
     if file_type in ("voters", "workbook"):
@@ -522,6 +669,14 @@ async def download_file(job_id: str, file_type: str):
         return FileResponse(
             xlsx_path,
             filename=xlsx_path.name,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    elif file_type in ("voters_verified", "verified"):
+        if not verified_path.exists():
+            raise HTTPException(status_code=404, detail="voters_verified.xlsx not generated yet.")
+        return FileResponse(
+            verified_path,
+            filename=verified_path.name,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
     elif file_type == "report":
@@ -538,6 +693,8 @@ async def download_file(job_id: str, file_type: str):
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(xlsx_path, arcname=xlsx_path.name)
+            if verified_path.exists():
+                zf.write(verified_path, arcname=verified_path.name)
             if report_path.exists():
                 zf.write(report_path, arcname=report_path.name)
         zip_buffer.seek(0)
