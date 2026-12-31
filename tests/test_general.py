@@ -28,8 +28,9 @@ def test_tables(ruled):
 
 
 @pytest.mark.skipif(not shutil.which('tesseract'), reason='Tesseract not installed')
-def test_scanned_grid():
-    data, expected = fixture(0, True, True)
+@pytest.mark.parametrize('variant', [0, 2])
+def test_scanned_grid(variant):
+    data, expected = fixture(variant, True, True)
     content, pages, rows, scanned, empty = convert(data)
     assert (pages, scanned, empty) == (1, [1], [])
     hits, count = score(content, expected)

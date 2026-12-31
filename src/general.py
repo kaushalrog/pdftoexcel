@@ -46,10 +46,26 @@ def ocr(page, lang):
             lines = cv2.morphologyEx(closed, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
             ink[cv2.dilate(lines, np.ones((5, 5), np.uint8)) > 60] = 0
     else:
-        # Remove straight borders before recognition, including small serial boxes.
-        for shape in [(1, max(54, pix.width // 38)), (max(30, pix.height // 100), 1)]:
-            lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
-            ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 80] = 0
+        # Short vertical kernels also erase strokes of larger fonts. Only use
+        # them for boxed serial numbers with paired short horizontal rules.
+        short = cv2.morphologyEx(ink, cv2.MORPH_OPEN,
+                                 np.ones((1, max(54, pix.width // 38)), np.uint8))
+        contours, _ = cv2.findContours((short > 100).astype(np.uint8),
+                                       cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        rules = [(x, y, w) for x, y, w, h in map(cv2.boundingRect, contours)
+                 if w < pix.width * .12 and h < 10]
+        boxed = any(abs(x-a) < 5 and abs(w-c) < 5 and 20 < b-y < 80
+                    for x, y, w in rules[:200] for a, b, c in rules[:200])
+        if boxed:
+            for shape in [(1, max(54, pix.width // 38)), (max(30, pix.height // 100), 1)]:
+                lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+                ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 80] = 0
+        else:
+            ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+            mask = np.zeros_like(ink)
+            for shape in [(max(60, pix.width // 20), 1), (1, max(60, pix.height // 25))]:
+                mask |= cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+            ink[cv2.dilate(mask, np.ones((5, 5), np.uint8)) > 0] = 0
     image = 255 - ink
     data = pytesseract.image_to_data(image, lang=lang, config="--psm 3" if prose else "--psm 6",
                                     output_type=pytesseract.Output.DICT, timeout=60)
