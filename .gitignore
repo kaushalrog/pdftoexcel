@@ -68,3 +68,4 @@ scratch_*.py
 *.sqlite3
 *.pt
 *.onnx
+/voter-extractor/
