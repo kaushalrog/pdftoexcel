@@ -41,6 +41,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const metricDeleted = document.getElementById("metricDeleted");
   const metricStep2Summary = document.getElementById("metricStep2Summary");
 
+  const reverseVerifyBtn = document.getElementById("reverseVerifyBtn");
+  const downloadVerifiedBtn = document.getElementById("downloadVerifiedBtn");
   const downloadVotersBtn = document.getElementById("downloadVotersBtn");
   const downloadReportBtn = document.getElementById("downloadReportBtn");
   const downloadBundleBtn = document.getElementById("downloadBundleBtn");
@@ -463,6 +465,36 @@ document.addEventListener("DOMContentLoaded", () => {
     downloadReportBtn.onclick = () => { window.location.href = `/api/download/${job.job_id}/report`; };
     downloadBundleBtn.classList.remove("hidden");
     downloadBundleBtn.onclick = () => { window.location.href = `/api/download/${job.job_id}/bundle`; };
+
+    if (res.voters_verified_file) {
+      downloadVerifiedBtn.classList.remove("hidden");
+      downloadVerifiedBtn.onclick = () => { window.location.href = `/api/download/${job.job_id}/voters_verified`; };
+    } else {
+      downloadVerifiedBtn.classList.add("hidden");
+    }
+
+    reverseVerifyBtn.onclick = async () => {
+      if (!activeJobId) return;
+      reverseVerifyBtn.disabled = true;
+      completedState.classList.add("hidden");
+      tableSection.classList.add("hidden");
+      processingState.classList.remove("hidden");
+      currentStageBadge.textContent = "AGENT_STEP1";
+      progressPercentDisplay.textContent = "10%";
+      progressBarFill.style.width = "10%";
+      progressMessageDisplay.textContent = "Starting Reverse Cross-Verification Agent...";
+      try {
+        const resp = await fetch(`/api/reverse-verify/${activeJobId}`, { method: "POST" });
+        if (!resp.ok) throw new Error("Failed to start reverse cross-verification");
+        pollSingleJob(activeJobId);
+      } catch (err) {
+        showToast(err.message, "error");
+        processingState.classList.add("hidden");
+        completedState.classList.remove("hidden");
+      } finally {
+        reverseVerifyBtn.disabled = false;
+      }
+    };
 
     refreshRecentJobs();
     renderAuditPane(res);
