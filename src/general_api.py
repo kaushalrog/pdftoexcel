@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 import os
 import multiprocessing
@@ -10,7 +11,21 @@ import pytesseract
 from fastapi import APIRouter, HTTPException, UploadFile, Response
 from src.general import convert, sample
 
-router = APIRouter()
+@asynccontextmanager
+async def lifespan(app):
+    global pool
+    try:
+        if os.getenv("RENDER"):
+            # Start the isolated PDF worker before accepting the first upload.
+            await run_worker(sample)
+        yield
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+            pool = None
+
+
+router = APIRouter(lifespan=lifespan)
 # MuPDF requires process isolation from the electoral-roll worker threads.
 pool = None
 

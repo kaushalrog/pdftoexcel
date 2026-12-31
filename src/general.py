@@ -28,25 +28,40 @@ NUMBER = re.compile(r'-?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?')
 
 def ocr(page, lang):
     rect = page.rect
-    scale = min(300 / 72, (14_000_000 / max(rect.get_area(), 1)) ** .5,
+    # Dense text pages are expensive to recognize and need column reading order.
+    probe = page.get_pixmap(matrix=pdf.Matrix(480 / max(rect.width, rect.height, 1),
+                                             480 / max(rect.width, rect.height, 1)),
+                            colorspace=pdf.csGRAY)
+    prose = np.frombuffer(probe.samples, np.uint8).mean() < 240
+    scale = min((240 if prose else 300) / 72, (14_000_000 / max(rect.get_area(), 1)) ** .5,
                 8000 / max(rect.width, rect.height, 1))
     pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
     ink = 255 - gray
-    # Remove straight borders before recognition, including small serial boxes.
-    for shape in [(1, max(54, pix.width // 38)), (max(30, pix.height // 100), 1)]:
-        lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
-        ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 80] = 0
-    # Paragraph pages need reading order across columns, unlike a table grid.
-    coverage = np.count_nonzero(ink > 128) / ink.size
-    prose = coverage > .045
-    image = gray if prose else 255 - ink
+    if prose:
+        # Bridge small gaps in dotted borders. Only remove page-spanning lines.
+        for shape in [(1, max(100, pix.width // 4)), (max(100, pix.height // 6), 1)]:
+            bridge = np.ones(tuple(min(5, n) for n in shape), np.uint8)
+            closed = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, bridge)
+            lines = cv2.morphologyEx(closed, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+            ink[cv2.dilate(lines, np.ones((5, 5), np.uint8)) > 60] = 0
+    else:
+        # Remove straight borders before recognition, including small serial boxes.
+        for shape in [(1, max(54, pix.width // 38)), (max(30, pix.height // 100), 1)]:
+            lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+            ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 80] = 0
+    image = 255 - ink
     data = pytesseract.image_to_data(image, lang=lang, config="--psm 3" if prose else "--psm 6",
                                     output_type=pytesseract.Output.DICT, timeout=60)
     words = []
     for i, token in enumerate(data['text']):
         if token.strip():
             x, y, w, h = (data[k][i] for k in ('left', 'top', 'width', 'height'))
+            # A small solid square or disc at the start of a line is a bullet.
+            if (prose and data['word_num'][i] == 1 and len(token.strip()) <= 2
+                    and 5 <= w <= 20 and .75 <= w/h <= 1.35
+                    and (ink[y:y+h, x:x+w] > 100).mean() > .65):
+                token = '•'
             words.append((x, y, x+w, y+h, token.strip(), data["block_num"][i] if prose else 0))
     return words
 
