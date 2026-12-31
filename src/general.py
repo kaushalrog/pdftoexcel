@@ -16,6 +16,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from src.card_rows import card_rows, HEADERS
 from src.config import TESSERACT_CMD
 
 if TESSERACT_CMD:
@@ -31,19 +32,22 @@ def ocr(page, lang):
                 8000 / max(rect.width, rect.height, 1))
     pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
-    ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-    mask = np.zeros_like(ink)
-    for shape in [(max(60, pix.width // 20), 1), (1, max(60, pix.height // 25))]:
+    ink = 255 - gray
+    # Remove straight borders before recognition, including small serial boxes.
+    for shape in [(1, max(54, pix.width // 38)), (max(30, pix.height // 100), 1)]:
         lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
-        mask |= lines
-    ink[cv2.dilate(mask, np.ones((5,5), np.uint8)) > 0] = 0
-    data = pytesseract.image_to_data(255 - ink, lang=lang, config="--psm 6",
+        ink[cv2.dilate(lines, np.ones((3, 3), np.uint8)) > 80] = 0
+    # Paragraph pages need reading order across columns, unlike a table grid.
+    coverage = np.count_nonzero(ink > 128) / ink.size
+    prose = coverage > .045
+    image = gray if prose else 255 - ink
+    data = pytesseract.image_to_data(image, lang=lang, config="--psm 3" if prose else "--psm 6",
                                     output_type=pytesseract.Output.DICT, timeout=60)
     words = []
     for i, token in enumerate(data['text']):
         if token.strip():
             x, y, w, h = (data[k][i] for k in ('left', 'top', 'width', 'height'))
-            words.append((x, y, x+w, y+h, token.strip()))
+            words.append((x, y, x+w, y+h, token.strip(), data["block_num"][i] if prose else 0))
     return words
 
 
@@ -101,14 +105,25 @@ def layout(words, lines_only=False, scanned=False):
 
 def extract(page, mode, lang):
     words = page.get_text("words") if mode != 'ocr' else []
-    if mode == 'ocr' or (not words and mode != 'digital'):
-        return layout(ocr(page, lang), mode == 'lines', scanned=True), True
+    scanned = mode == 'ocr' or (not words and mode != 'digital')
+    if scanned:
+        words = ocr(page, lang)
+    if mode != 'lines' and words:
+        cards = card_rows(words)
+        if cards:
+            return cards, scanned
+    if scanned:
+        blocks = {}
+        for w in words:
+            blocks.setdefault(w[5], []).append(w)
+        return [row for block in blocks.values()
+                for row in layout(block, mode == 'lines', scanned=True)], True
     if mode == 'lines' or not words:
         return layout(words, True), False
     # Avoid table detection overhead on plain text and borderless reports.
     if not page.get_drawings():
         return layout(words), False
-    tables = sorted((t for t in page.find_tables().tables if t.row_count > 1
+    tables = sorted((t for t in page.find_tables(use_layout=False).tables if t.row_count > 1
                      and t.col_count > 1), key=lambda t: t.bbox[1])
     if not tables:
         return layout(words), False
@@ -120,7 +135,42 @@ def extract(page, mode, lang):
         top = table.bbox[1]
         rows.extend(layout([w for w in other if w[1] < top]))
         other = [w for w in other if w[1] >= top]
-        rows.extend(table.extract())
+        for ri, row in enumerate(table.extract()):
+            if ri < 3 and row.count(None) > len(row) / 2:
+                # Grouped headers often have fewer ruling lines than the body.
+                box = table.rows[ri].bbox
+                grid = next((r.cells for r in table.rows[ri+1:] if all(r.cells)), None)
+                if grid and len(row) >= 4:
+                    labels = [[] for _ in grid]
+                    header = [w for w in words if box[1] <= (w[1]+w[3])/2 < box[3]
+                              and box[0] <= w[0] < box[2]]
+                    bottom = max((w[1] for w in header), default=0)
+                    for w in header:
+                        if bottom-w[1] < (w[3]-w[1])*.6:
+                            for j, bounds in enumerate(grid):
+                                if bounds[0] <= (w[0]+w[2])/2 < bounds[2]:
+                                    labels[j].append(w)
+                                    break
+                    if all(labels):
+                        titles = []
+                        for group, cell in zip(labels, grid):
+                            parent = next((c for c in table.rows[ri].cells if c and
+                                           c[0] <= (cell[0]+cell[2])/2 < c[2]), None)
+                            prefix = [w for w in header if parent and parent[0] <= w[0] < parent[2]
+                                      and bottom-w[1] >= (w[3]-w[1])*.6]
+                            titles.append(' '.join(w[4] for w in sorted(prefix) + sorted(group)))
+                        rows.append(titles)
+                        continue
+            # A single ruled band can contain several records. Only split when
+            # occupied columns agree on the count and include numeric data.
+            parts = [(value or '').splitlines() for value in row]
+            counts = {len(col) for col in parts if col}
+            numeric = sum(bool(col) and all(re.fullmatch(r'[\d,. %+-]+', v) for v in col)
+                          for col in parts)
+            if len(counts) == 1 and max(counts) > 1 and numeric >= 2:
+                rows.extend([[col[j] if col else '' for col in parts] for j in range(max(counts))])
+            elif counts:
+                rows.append(row)
     rows.extend(layout(other))
     return rows, False
 
@@ -134,7 +184,11 @@ def write_sheet(sheet, rows, as_text):
                 continue
             cell = sheet.cell(r, col)
             clean = value.replace(',', '')
-            if not as_text and NUMBER.fullmatch(value) and len(clean) <= 15:
+            spaced = re.fullmatch(r'-?[1-9]\d{0,2}(?: \d{3})+', value)
+            if spaced:
+                clean = value.replace(' ', '')
+            identifier = rows[0] == HEADERS and col in (2, 5)
+            if not as_text and not identifier and (NUMBER.fullmatch(value) or spaced) and len(clean) <= 15:
                 cell.value = float(clean) if '.' in clean else int(clean)
                 if '.' in clean:
                     cell.number_format = '0.' + '0' * len(clean.split('.')[1])
@@ -166,7 +220,12 @@ def convert(data, mode='auto', lang='eng', as_text=False):
             if not rows:
                 empty.append(number)
             total += len(rows)
-            write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
+            if rows and rows[0] == HEADERS:
+                sheet = book.create_sheet(f'Voters {number}')
+                write_sheet(sheet, rows, as_text)
+                sheet.auto_filter.ref = sheet.dimensions
+            else:
+                write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
     if not total:
         raise ValueError('No readable text found. Check the document and OCR language.')
     out = io.BytesIO()

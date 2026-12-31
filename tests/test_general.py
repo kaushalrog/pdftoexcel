@@ -54,3 +54,21 @@ def test_password_required():
         data = doc.tobytes(encryption=pdf.PDF_ENCRYPT_AES_256, owner_pw='owner', user_pw='user')
     with pytest.raises(ValueError, match='Unlock'):
         convert(data)
+
+
+def test_card_grid_becomes_records():
+    with pdf.open() as doc:
+        page = doc.new_page()
+        for i in range(4):
+            x = 30 + (i % 2) * 210
+            y = 60 + (i // 2) * 110
+            page.insert_text((x, y), str(i+1), fontsize=9)
+            page.insert_text((x+110, y), f'XYZ765432{i}', fontsize=9)
+            for j, label in enumerate(['Name : Test Person', "Father's Name : Test Parent",
+                                       'House Number : 134', 'Age : 38 Gender : Female']):
+                page.insert_text((x, y+16*(j+1)), label, fontsize=9)
+        result = convert(doc.tobytes())[0]
+    sheet = load_workbook(BytesIO(result)).active
+    assert sheet.max_row == 5 and sheet.max_column == 7
+    for i, row in enumerate(list(sheet.values)[1:]):
+        assert row == (i+1, f'XYZ765432{i}', 'Test Person', 'Test Parent', '134', 38, 'Female')
