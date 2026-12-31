@@ -394,10 +394,10 @@ def export_verification_report(
         for c_i, val in enumerate([pr.page_no, pr.issue, pr.action, pr.cards_before, pr.cards_after, str(pr.recovered_serials), pr.note], start=1):
             ws_p.cell(r_i, c_i, val)
 
-    # Preserve Deleted Entries & Non-Father Relations cleanly from original verification_report.xlsx when present
+    # Preserve Deleted Entries, Non-Father Relations, and Page & Supplement Log cleanly when present
     if orig_report_path and orig_report_path.exists():
         orig_wb = openpyxl.load_workbook(str(orig_report_path), read_only=True)
-        for sheet_name in ("Deleted Entries", "Non-Father Relations"):
+        for sheet_name in ("Deleted Entries", "Non-Father Relations", "Non-Father Relations (N/A Blank)", "Page & Supplement Log"):
             if sheet_name in orig_wb.sheetnames:
                 dest_ws = wb.create_sheet(sheet_name)
                 for r_i, row in enumerate(orig_wb[sheet_name].iter_rows(values_only=True), start=1):
@@ -416,6 +416,16 @@ def export_verification_report(
         ws_nf.append(["Serial No"])
         for s in sorted(context.get("non_father_serials", set())):
             ws_nf.append([s])
+        if context.get("page_logs_by_no"):
+            ws_pl = wb.create_sheet("Page & Supplement Log")
+            for c_i, h in enumerate(["Page", "Page Type", "Cards Detected", "Skew Angle", "Evidence / Error"], start=1):
+                c = ws_pl.cell(1, c_i, h)
+                c.fill = HEADER_FILL
+                c.font = HEADER_FONT
+            for r_i, pno in enumerate(sorted(context["page_logs_by_no"]), start=2):
+                pl = context["page_logs_by_no"][pno]
+                for c_i, v in enumerate([pl.get("page_no"), pl.get("page_type"), pl.get("card_count"), pl.get("skew_angle"), pl.get("note")], start=1):
+                    ws_pl.cell(r_i, c_i, v)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(report_path))
@@ -476,11 +486,17 @@ class ReverseCrossVerificationAgent:
         )
 
         emit("AGENT_STEP2", 25.0, "Recovering missing pages, rotations, and dropped cards...")
+
+        def on_step2_progress(done_cnt: int, total_cnt: int, detail: str):
+            pct = round(25.0 + (done_cnt / max(1, total_cnt)) * 29.0, 1)
+            emit("AGENT_STEP2", pct, f"Step 2: {detail}")
+
         rows_after_step2, recovery_logs, _ = run_page_and_card_recovery(
             tools=self.tools,
             pdf_path=pdf_path,
             work_items=work_list_before.items,
             context=context,
+            progress_callback=on_step2_progress,
         )
 
         emit("AGENT_STEP3", 55.0, f"Re-reading {len(work_list_before.items)} flagged/missing items from original PDF...")
