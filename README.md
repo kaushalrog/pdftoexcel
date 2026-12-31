@@ -1,4 +1,33 @@
-# Electoral Roll PDF to Excel Extractor
+# Sheetlift PDF to Excel
+
+Run with Python 3.12 and Tesseract installed on the server. Install language data for each OCR language you need.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python run_app.py
+```
+
+Open [the general converter](http://127.0.0.1:8000/) or [electoral roll review](http://127.0.0.1:8000/static/rolls.html). The CLI below remains specific to electoral rolls.
+
+Choose a PDF up to 50 MiB and 300 pages, or try the built-in sample. The general converter returns one worksheet per page. It reads embedded words directly, detects ruled tables and uses a trained spacing classifier for borderless layouts. Pages without words go through Tesseract. Force OCR helps with partial text layers, while Text lines keeps prose together. Skip OCR leaves image-only pages blank. Keep as text preserves numeric strings including original separators. General uploads may be spooled to temporary files by FastAPI. No permanent general conversion history is maintained.
+
+Check scans, reading order, sparse columns, merged cells and rotated or handwritten content against the original. Automatic mode may miss images alongside embedded text. Unlock encrypted files first. The app is intended for local use. Do not expose sensitive uploads to a public deployment without authentication, resource controls and retention policies.
+
+## Training and measurement
+
+```sh
+python -m training.train_spacing
+python -m training.benchmark_workbook
+python -m pytest -q
+```
+
+Training fits a logistic regression on 60,000 simulated gaps and writes src/spacing.json. Restart after retraining. OCR uses installed Tesseract models. The Qwen electoral-roll adapter is separate.
+
+The benchmark compares values at exact cell addresses, counting extra and missing cells as errors. It measures PDF bytes to XLSX bytes, excluding browser, upload and worker startup. On this Mac, 24 development PDFs matched 2,016/2,016 cells. A separate 12-page synthetic validation set matched 480/480 digital and 480/480 scanned cells, with median times of 5.2 ms and 361 ms respectively. These clean English layouts do not establish 99% accuracy for arbitrary documents.
+
+## Electoral Roll PDF to Excel Extractor
 
 Local, deterministic two-pass pipeline and FastAPI Review Studio for converting Indian electoral roll PDFs into a strict 7-column `voters.xlsx` workbook plus a separate `verification_report.xlsx` audit workbook without guesswork, character auto-correction, or LLMs.
 

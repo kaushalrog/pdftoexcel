@@ -258,7 +258,7 @@ document.addEventListener("DOMContentLoaded", () => {
       : "";
 
     bannerTitleText.textContent = `Reconciliation: ${res.verification_status || "UNKNOWN"}`;
-    bannerTitleText.style.color = res.verification_status === "VERIFIED" ? "#34D399" : "#F87171";
+    bannerTitleText.style.color = res.verification_status === "VERIFIED" ? "#05744E" : "#B32828";
     bannerSubtitleText.textContent = (pagesInv.length
       ? `Pages with issues: ${pagesInv.join(", ")}`
       : "All page closure, serial sequence (1..N), and Summary counts matched.") + step2Note;
@@ -346,7 +346,7 @@ document.addEventListener("DOMContentLoaded", () => {
       tr.innerHTML = `
         <td class="cell-center"><button type="button" class="filter-tab view-card-btn" data-id="${r.card_id}">Card ${r.card}</button></td>
         <td class="cell-center" contenteditable="true" data-field="serial_no" data-id="${r.card_id}">${r.serial_no ?? ""}</td>
-        <td contenteditable="true" data-field="voter_id" data-id="${r.card_id}" style="font-weight:600; color:#60A5FA;">${r.voter_id ?? ""}</td>
+        <td contenteditable="true" data-field="voter_id" data-id="${r.card_id}" style="font-weight:600; color:#086B59;">${r.voter_id ?? ""}</td>
         <td contenteditable="true" data-field="name" data-id="${r.card_id}" style="font-weight:600;">${r.name ?? ""}</td>
         <td contenteditable="true" data-field="father_name" data-id="${r.card_id}">${r.father_name ?? ""}</td>
         <td contenteditable="true" data-field="house_no" data-id="${r.card_id}">${r.house_no ?? ""}</td>
@@ -355,7 +355,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <td class="cell-center" contenteditable="true" data-field="relation_type" data-id="${r.card_id}">${r.relation_type ?? ""}</td>
         <td contenteditable="true" data-field="relation_name" data-id="${r.card_id}">${r.relation_name ?? ""}</td>
         <td class="cell-center"><span class="badge-status ${badgeCls}">${r.status}</span></td>
-        <td contenteditable="true" data-field="review_reason" data-id="${r.card_id}" style="color:#FBBF24;">${r.review_reason ?? ""}</td>
+        <td contenteditable="true" data-field="review_reason" data-id="${r.card_id}" style="color:#945405;">${r.review_reason ?? ""}</td>
         <td class="cell-center">${r.page ?? ""}</td>
       `;
       votersTableBody.appendChild(tr);

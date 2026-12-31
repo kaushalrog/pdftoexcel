@@ -13,7 +13,7 @@ def open_browser():
 
 if __name__ == "__main__":
     print("=" * 60)
-    print(" Starting Electoral Roll PDF to Excel Studio...")
+    print(" Starting PDF to Excel Studio...")
     print(" Web Interface: http://127.0.0.1:8000")
     print("=" * 60)
     

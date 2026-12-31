@@ -24,7 +24,9 @@ from src.models import (
 )
 from src.pipeline import ElectoralRollPipeline
 
-app = FastAPI(title="Electoral Roll PDF to Excel Studio", version="2.0.0")
+from src.general_api import router
+app = FastAPI(title="PDF to Excel Studio", version="2.0.0")
+app.include_router(router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -148,13 +150,13 @@ def _run_batch_worker(batch_id: str, job_ids: List[str]):
 
 
 def _create_job_entry(filename: str, content: bytes) -> str:
-    job_id = str(uuid.uuid4())[:8]
+    job_id = uuid.uuid4().hex
     job_upload_dir = UPLOADS_DIR / job_id
     job_output_dir = JOBS_DIR / job_id
     job_upload_dir.mkdir(parents=True, exist_ok=True)
     job_output_dir.mkdir(parents=True, exist_ok=True)
 
-    dest_pdf = job_upload_dir / filename
+    dest_pdf = job_upload_dir / "source.pdf"
     with open(dest_pdf, "wb") as f:
         f.write(content)
 

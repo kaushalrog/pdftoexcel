@@ -34,7 +34,8 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
 
-RUN mkdir -p uploads jobs_output
+RUN useradd --create-home converter && mkdir -p uploads jobs_output && chown converter:converter uploads jobs_output
+USER converter
 
 EXPOSE 8000
 

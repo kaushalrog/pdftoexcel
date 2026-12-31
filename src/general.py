@@ -1,0 +1,186 @@
+"""General PDF extraction. One worksheet per page, with optional OCR."""
+import io
+import json
+import os
+import re
+from bisect import bisect_left
+from pathlib import Path
+from statistics import median
+
+import cv2
+import numpy as np
+import pymupdf as pdf
+import pytesseract
+from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+from src.config import TESSERACT_CMD
+
+if TESSERACT_CMD:
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+BIAS, GAP, ALIGN = json.loads(Path(__file__).with_name("spacing.json").read_text())
+NUMBER = re.compile(r'-?(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?')
+
+
+def ocr(page, lang):
+    rect = page.rect
+    scale = min(300 / 72, (14_000_000 / max(rect.get_area(), 1)) ** .5,
+                8000 / max(rect.width, rect.height, 1))
+    pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csGRAY)
+    gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
+    ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+    mask = np.zeros_like(ink)
+    for shape in [(max(60, pix.width // 20), 1), (1, max(60, pix.height // 25))]:
+        lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones(shape, np.uint8))
+        mask |= lines
+    ink[cv2.dilate(mask, np.ones((5,5), np.uint8)) > 0] = 0
+    data = pytesseract.image_to_data(255 - ink, lang=lang, config="--psm 6",
+                                    output_type=pytesseract.Output.DICT, timeout=60)
+    words = []
+    for i, token in enumerate(data['text']):
+        if token.strip():
+            x, y, w, h = (data[k][i] for k in ('left', 'top', 'width', 'height'))
+            words.append((x, y, x+w, y+h, token.strip()))
+    return words
+
+
+def layout(words, lines_only=False, scanned=False):
+    if not words:
+        return []
+    height = max(1, median(w[3]-w[1] for w in words))
+    lines = []
+    for word in sorted(words, key=lambda w: w[1]+w[3]):
+        center = (word[1]+word[3])/2
+        if not lines or center - lines[-1][0] > height * .55:
+            lines.append((center, []))
+        lines[-1][1].append(word)
+    edges = [sorted(w[i] for w in words) for i in (0, 2)]
+
+    def support(edge, x):
+        tol = height * .23
+        hits = bisect_left(edge, x+tol) - bisect_left(edge, x-tol) - 1
+        return min(1, hits / max(2, len(lines)-1))
+
+    rows = []
+    for _, line in lines:
+        cells = []
+        prev = None
+        for word in sorted(line):
+            x, _, right, _, value = word[:5]
+            if prev is not None:
+                gap = (x-prev)/height / (2.5 if scanned else 1)
+                aligned = max(support(edges[0], x), support(edges[1], prev))
+                split = gap > .48 and BIAS + GAP * min(gap, 2) + ALIGN * aligned > 0
+            if not cells or (not lines_only and split):
+                cells.append([x, value])
+            else:
+                cells[-1][1] += ' ' + value
+            prev = right
+        rows.append(cells)
+    # Recover blank cells when recurring left edges establish a column grid.
+    width = max(map(len, rows))
+    full = [row for row in rows if len(row) == width]
+    anchors = [median(c[0] for c in col) for col in zip(*full)]
+    result = []
+    for row in rows:
+        if len(full) >= 2 and 1 < len(row) < width <= 100:
+            indices = [min(range(width), key=lambda i: abs(anchors[i]-x)) for x, _ in row]
+            if len(set(indices)) == len(row) and all(
+                    abs(anchors[i]-c[0]) < height for i, c in zip(indices, row)):
+                values = [''] * width
+                for i, cell in zip(indices, row):
+                    values[i] = cell[1]
+                result.append(values)
+                continue
+        result.append([c[1] for c in row])
+    return result
+
+
+def extract(page, mode, lang):
+    words = page.get_text("words") if mode != 'ocr' else []
+    if mode == 'ocr' or (not words and mode != 'digital'):
+        return layout(ocr(page, lang), mode == 'lines', scanned=True), True
+    if mode == 'lines' or not words:
+        return layout(words, True), False
+    # Avoid table detection overhead on plain text and borderless reports.
+    if not page.get_drawings():
+        return layout(words), False
+    tables = sorted((t for t in page.find_tables().tables if t.row_count > 1
+                     and t.col_count > 1), key=lambda t: t.bbox[1])
+    if not tables:
+        return layout(words), False
+    other = [w for w in words if not any(
+        t.bbox[0] <= (w[0]+w[2])/2 <= t.bbox[2] and
+        t.bbox[1] <= (w[1]+w[3])/2 <= t.bbox[3] for t in tables)]
+    rows = []
+    for table in tables:
+        top = table.bbox[1]
+        rows.extend(layout([w for w in other if w[1] < top]))
+        other = [w for w in other if w[1] >= top]
+        rows.extend(table.extract())
+    rows.extend(layout(other))
+    return rows, False
+
+
+def write_sheet(sheet, rows, as_text):
+    widths = {}
+    for r, row in enumerate(rows, 1):
+        for col, raw in enumerate(row, 1):
+            value = ILLEGAL_CHARACTERS_RE.sub('', raw or '').strip()
+            if not value:
+                continue
+            cell = sheet.cell(r, col)
+            clean = value.replace(',', '')
+            if not as_text and NUMBER.fullmatch(value) and len(clean) <= 15:
+                cell.value = float(clean) if '.' in clean else int(clean)
+                if '.' in clean:
+                    cell.number_format = '0.' + '0' * len(clean.split('.')[1])
+            else:
+                cell.value = value
+                cell.data_type = 's'  # Never execute formulas supplied by PDFs.
+            if r == 1:
+                cell.fill = PatternFill('solid', fgColor='106C54')
+                cell.font = Font(color='FFFFFF', bold=True)
+            widths[col] = max(widths.get(col, 10), min(80, len(value)+4))
+    for col, width in widths.items():
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.freeze_panes = 'A2'
+
+
+def convert(data, mode='auto', lang='eng', as_text=False):
+    book = Workbook()
+    book.remove(book.active)
+    scanned, empty, total = [], [], 0
+    with pdf.open(stream=data, filetype='pdf') as doc:
+        if doc.needs_pass:
+            raise ValueError('Unlock the password-protected PDF first.')
+        if not 1 <= len(doc) <= 300:
+            raise ValueError('Choose a PDF with 1–300 pages.')
+        for number, page in enumerate(doc, 1):
+            rows, used_ocr = extract(page, mode, lang)
+            if used_ocr:
+                scanned.append(number)
+            if not rows:
+                empty.append(number)
+            total += len(rows)
+            write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
+    if not total:
+        raise ValueError('No readable text found. Check the document and OCR language.')
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue(), len(book.sheetnames), total, scanned, empty
+
+
+def sample():
+    with pdf.open() as doc:
+        page = doc.new_page(width=480, height=300)
+        for i, row in enumerate([('Product', 'SKU', 'Units', 'Price'),
+                                 ('Desk lamp', '00421', '24', '39.50'),
+                                 ('Oak tray', '00187', '15', '18.00'),
+                                 ('Notebook', '00862', '36', '8.25')]):
+            for x, value in zip([40, 190, 290, 380], row):
+                page.insert_text((x, 55+i*36), value, fontsize=12)
+        return doc.tobytes()

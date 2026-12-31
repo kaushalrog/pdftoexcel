@@ -1,23 +1,23 @@
 /* -------------------------------------------------------------------------
-   Electoral Roll PDF to Excel Studio - Modern Design System
+   Electoral Roll PDF to Excel Studio - Light theme
    ------------------------------------------------------------------------- */
 
 :root {
-  --bg-primary: #0A0F1D;
+  --bg-primary: #F8FAF9;
   --bg-surface: rgba(18, 26, 46, 0.75);
   --bg-surface-hover: rgba(28, 40, 68, 0.85);
-  --bg-card: rgba(15, 23, 42, 0.65);
+  --bg-card: #FFFFFF;
   
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-focus: #3B82F6;
-  --border-accent: rgba(59, 130, 246, 0.3);
+  --border-subtle: rgba(19, 73, 54, 0.08);
+  --border-focus: #07845C;
+  --border-accent: rgba(7, 132, 92, 0.3);
 
-  --text-primary: #F8FAFC;
-  --text-secondary: #94A3B8;
-  --text-muted: #64748B;
+  --text-primary: #152A2A;
+  --text-secondary: #435C57;
+  --text-muted: #546B66;
 
-  --accent-primary: #3B82F6;
-  --accent-glow: rgba(59, 130, 246, 0.25);
+  --accent-primary: #07845C;
+  --accent-glow: rgba(7, 132, 92, 0.25);
   --accent-emerald: #10B981;
   --accent-amber: #F59E0B;
   --accent-red: #EF4444;
@@ -67,13 +67,13 @@ body {
   position: absolute;
   border-radius: 50%;
   filter: blur(120px);
-  opacity: 0.4;
+  opacity: 0.06;
 }
 
 .orb-1 {
   width: 500px;
   height: 500px;
-  background: radial-gradient(circle, #3B82F6 0%, rgba(59, 130, 246, 0) 70%);
+  background: radial-gradient(circle, #07845C 0%, rgba(7, 132, 92, 0) 70%);
   top: -100px;
   right: -100px;
 }
@@ -115,12 +115,12 @@ body {
   width: 48px;
   height: 48px;
   border-radius: var(--radius-md);
-  background: linear-gradient(135deg, #3B82F6, #1D4ED8);
+  background: linear-gradient(135deg, #07845C, #1D4ED8);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #FFFFFF;
-  box-shadow: 0 8px 20px rgba(59, 130, 246, 0.3);
+  box-shadow: 0 8px 20px rgba(7, 132, 92, 0.3);
 }
 
 .brand-title {
@@ -128,7 +128,7 @@ body {
   font-size: 24px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  background: linear-gradient(135deg, #FFFFFF, #94A3B8);
+  background: linear-gradient(135deg, #FFFFFF, #435C57);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -152,20 +152,20 @@ body {
 }
 
 .badge-info {
-  background: rgba(59, 130, 246, 0.15);
-  color: #60A5FA;
-  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: rgba(7, 132, 92, 0.15);
+  color: #086B59;
+  border: 1px solid rgba(7, 132, 92, 0.3);
 }
 
 .badge-subtle {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(19, 73, 54, 0.05);
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
 }
 
 .badge-success {
   background: rgba(16, 185, 129, 0.15);
-  color: #34D399;
+  color: #05744E;
   border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
@@ -216,18 +216,18 @@ body {
   font-size: 11px;
   padding: 3px 8px;
   background: rgba(16, 185, 129, 0.1);
-  color: #34D399;
+  color: #05744E;
   border-radius: var(--radius-sm);
   border: 1px solid rgba(16, 185, 129, 0.2);
 }
 
 /* Dropzone */
 .dropzone {
-  border: 2px dashed rgba(255, 255, 255, 0.15);
+  border: 2px dashed rgba(19, 73, 54, 0.15);
   border-radius: var(--radius-lg);
   padding: 32px 20px;
   text-align: center;
-  background: rgba(15, 23, 42, 0.4);
+  background: #FFFFFF;
   cursor: pointer;
   transition: all var(--transition-smooth);
   margin-bottom: 20px;
@@ -235,7 +235,7 @@ body {
 
 .dropzone:hover, .dropzone.drag-over {
   border-color: var(--accent-primary);
-  background: rgba(59, 130, 246, 0.08);
+  background: rgba(7, 132, 92, 0.08);
   box-shadow: 0 0 24px var(--accent-glow);
 }
 
@@ -247,7 +247,7 @@ body {
   width: 60px;
   height: 60px;
   border-radius: 50%;
-  background: rgba(59, 130, 246, 0.12);
+  background: rgba(7, 132, 92, 0.12);
   color: var(--accent-primary);
   display: flex;
   align-items: center;
@@ -283,8 +283,8 @@ body {
   align-items: center;
   gap: 14px;
   padding: 14px;
-  background: rgba(30, 41, 59, 0.8);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #FFFFFF;
+  border: 1px solid rgba(19, 73, 54, 0.1);
   border-radius: var(--radius-md);
   text-align: left;
 }
@@ -342,7 +342,7 @@ body {
 .form-control {
   width: 100%;
   padding: 10px 14px;
-  background: rgba(15, 23, 42, 0.6);
+  background: #FFFFFF;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
@@ -379,15 +379,15 @@ body {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #3B82F6, #2563EB);
+  background: linear-gradient(135deg, #07845C, #056247);
   color: #FFFFFF;
-  box-shadow: 0 4px 16px rgba(59, 130, 246, 0.35);
+  box-shadow: 0 4px 16px rgba(7, 132, 92, 0.35);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #60A5FA, #3B82F6);
+  background: linear-gradient(135deg, #086B59, #07845C);
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(59, 130, 246, 0.45);
+  box-shadow: 0 6px 20px rgba(7, 132, 92, 0.45);
 }
 
 .btn-primary:disabled {
@@ -406,7 +406,7 @@ body {
   width: 80px;
   height: 80px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(19, 73, 54, 0.03);
   border: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -446,8 +446,8 @@ body {
   font-size: 11px;
   font-weight: 700;
   padding: 3px 8px;
-  background: rgba(59, 130, 246, 0.2);
-  color: #60A5FA;
+  background: rgba(7, 132, 92, 0.2);
+  color: #086B59;
   border-radius: var(--radius-sm);
   margin-bottom: 6px;
 }
@@ -468,7 +468,7 @@ body {
 .progress-bar-track {
   width: 100%;
   height: 10px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(19, 73, 54, 0.08);
   border-radius: 9999px;
   overflow: hidden;
   margin-bottom: 24px;
@@ -476,7 +476,7 @@ body {
 
 .progress-bar-fill {
   height: 100%;
-  background: linear-gradient(90deg, #3B82F6, #06B6D4, #10B981);
+  background: linear-gradient(90deg, #07845C, #06B6D4, #10B981);
   border-radius: 9999px;
   transition: width 0.4s ease;
 }
@@ -493,23 +493,23 @@ body {
   font-weight: 500;
   text-align: center;
   padding: 10px 6px;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(19, 73, 54, 0.03);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-muted);
 }
 
 .phase-step.active {
-  background: rgba(59, 130, 246, 0.15);
-  border-color: rgba(59, 130, 246, 0.4);
-  color: #60A5FA;
+  background: rgba(7, 132, 92, 0.15);
+  border-color: rgba(7, 132, 92, 0.4);
+  color: #086B59;
   font-weight: 600;
 }
 
 .phase-step.completed {
   background: rgba(16, 185, 129, 0.15);
   border-color: rgba(16, 185, 129, 0.4);
-  color: #34D399;
+  color: #05744E;
 }
 
 /* Feature Pills */
@@ -524,7 +524,7 @@ body {
   font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
-  background: rgba(30, 41, 59, 0.4);
+  background: #FFFFFF;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
@@ -547,7 +547,7 @@ body {
   height: 42px;
   border-radius: 50%;
   background: rgba(16, 185, 129, 0.2);
-  color: #34D399;
+  color: #05744E;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -557,7 +557,7 @@ body {
   font-family: var(--font-heading);
   font-size: 16px;
   font-weight: 700;
-  color: #F8FAFC;
+  color: #152A2A;
 }
 
 .banner-subtitle {
@@ -600,9 +600,9 @@ body {
   display: block;
 }
 
-.text-blue { color: #60A5FA; }
-.text-pink { color: #F472B6; }
-.text-amber { color: #FBBF24; }
+.text-blue { color: #086B59; }
+.text-pink { color: #A12965; }
+.text-amber { color: #945405; }
 
 .metric-sub {
   font-size: 10px;
@@ -637,7 +637,7 @@ body {
 }
 
 .btn-secondary {
-  background: rgba(30, 41, 59, 0.8);
+  background: #FFFFFF;
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   display: inline-flex;
@@ -657,7 +657,7 @@ body {
 }
 
 .btn-save {
-  background: linear-gradient(135deg, #2563EB 0%, #3B82F6 100%);
+  background: linear-gradient(135deg, #056247 0%, #07845C 100%);
   color: #FFFFFF;
   display: inline-flex;
   align-items: center;
@@ -697,7 +697,7 @@ body {
   font-family: var(--font-heading);
   font-size: 18px;
   font-weight: 700;
-  color: #F8FAFC;
+  color: #152A2A;
 }
 
 .section-desc {
@@ -719,7 +719,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: rgba(15, 23, 42, 0.6);
+  background: #FFFFFF;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   padding: 8px 14px;
@@ -742,7 +742,7 @@ body {
 }
 
 .filter-tab {
-  background: rgba(30, 41, 59, 0.6);
+  background: #FFFFFF;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
@@ -759,9 +759,9 @@ body {
 }
 
 .filter-tab.active {
-  background: rgba(59, 130, 246, 0.2);
-  border-color: #3B82F6;
-  color: #60A5FA;
+  background: rgba(7, 132, 92, 0.2);
+  border-color: #07845C;
+  color: #086B59;
 }
 
 .table-responsive-wrap {
@@ -770,7 +770,7 @@ body {
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: rgba(10, 15, 29, 0.8);
+  background: #FFFFFF;
 }
 
 .data-table {
@@ -781,25 +781,25 @@ body {
 }
 
 .data-table th {
-  background: #1E293B;
-  color: #F8FAFC;
+  background: #E7F3ED;
+  color: #152A2A;
   padding: 10px 12px;
   position: sticky;
   top: 0;
   z-index: 10;
   font-weight: 600;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid rgba(19, 73, 54, 0.1);
   white-space: nowrap;
 }
 
 .data-table td {
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(19, 73, 54, 0.04);
   white-space: nowrap;
 }
 
 .data-table tr:hover {
-  background: rgba(59, 130, 246, 0.08);
+  background: rgba(7, 132, 92, 0.08);
 }
 
 /* Editable Cell Highlight */
@@ -809,8 +809,8 @@ body {
 }
 
 .data-table td[contenteditable="true"]:focus {
-  outline: 2px solid #3B82F6;
-  background: rgba(59, 130, 246, 0.2);
+  outline: 2px solid #07845C;
+  background: rgba(7, 132, 92, 0.2);
   border-radius: 2px;
 }
 
@@ -836,12 +836,12 @@ body {
 
 .badge-active {
   background: rgba(16, 185, 129, 0.15);
-  color: #34D399;
+  color: #05744E;
 }
 
 .badge-mod {
   background: rgba(245, 158, 11, 0.15);
-  color: #FBBF24;
+  color: #945405;
 }
 
 .table-footer-info {

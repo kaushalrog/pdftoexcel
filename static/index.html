@@ -1,230 +1,49 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Electoral Roll PDF to Excel Studio</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheetlift · PDF to Excel</title>
+<link rel="stylesheet" href="/static/home.css">
+<script defer src="/static/home.js"></script>
 </head>
 <body>
-  <div class="app-background">
-    <div class="glow-orb orb-1"></div>
-    <div class="glow-orb orb-2"></div>
-  </div>
-
-  <div class="app-container">
-    <header class="app-header">
-      <div class="header-brand">
-        <div class="logo-icon">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-          </svg>
-        </div>
-        <div>
-          <h1 class="brand-title">Electoral Roll Converter</h1>
-          <p class="brand-subtitle">Local OCR, Reconciliation, Card-Image Review Screen &amp; Batch Export (Voters / Review / Summary)</p>
-        </div>
-      </div>
-      <div class="header-meta">
-        <span class="badge badge-success">Local OCR · No Guesswork</span>
-      </div>
-    </header>
-
-    <main class="workspace-grid">
-      <section class="panel upload-panel" id="uploadSection">
-        <div class="panel-header">
-          <h2>Upload Electoral Roll PDF(s)</h2>
-          <span class="panel-tag">Single or Batch</span>
-        </div>
-
-        <div class="dropzone" id="pdfDropzone">
-          <input type="file" id="pdfFileInput" accept=".pdf" multiple class="file-input-hidden">
-          <div class="dropzone-content" id="dropzonePrompt">
-            <div class="upload-icon-circle">
-              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="17 8 12 3 7 8"></polyline>
-                <line x1="12" y1="3" x2="12" y2="15"></line>
-              </svg>
-            </div>
-            <h3 class="dropzone-title">Drag &amp; drop one or more PDFs here</h3>
-            <p class="dropzone-desc">or click to select single or batch Electoral Roll PDFs</p>
-            <span class="file-spec">Outputs unified workbook: Voters, Review (with card images), Summary</span>
-          </div>
-
-          <div class="selected-file-card hidden" id="selectedFileCard">
-            <div class="file-details">
-              <span class="file-name" id="fileNameDisplay">sample_roll.pdf</span>
-              <span class="file-size" id="fileSizeDisplay">0.0 MB</span>
-            </div>
-            <button type="button" class="btn-icon" id="removeFileBtn" title="Clear selection">✕</button>
-          </div>
-        </div>
-
-        <button type="button" class="btn btn-primary btn-block" id="startProcessBtn" disabled>
-          <span class="btn-text">Start Extraction</span>
-        </button>
-
-        <div class="feature-pills">
-          <div class="feature-pill">300 / 400 DPI Local OCR</div>
-          <div class="feature-pill">Summary Reconciliation</div>
-          <div class="feature-pill">Side-by-Side Card Review</div>
-          <div class="feature-pill">Batch ZIP Export</div>
-        </div>
-      </section>
-
-      <section class="panel status-panel" id="statusSection">
-        <div class="idle-state" id="idlePlaceholder">
-          <h3>Ready for Processing</h3>
-          <p>Select one PDF or a batch of PDFs to extract every printed voter card, detect deleted marks, reconcile against the Summary page, and review flagged rows beside their card images.</p>
-        </div>
-
-        <div class="processing-state hidden" id="processingState">
-          <div class="progress-header">
-            <div class="progress-meta">
-              <span class="stage-tag" id="currentStageBadge">PROCESSING</span>
-              <span class="progress-percent" id="progressPercentDisplay">0%</span>
-            </div>
-            <p class="progress-message" id="progressMessageDisplay">Starting...</p>
-          </div>
-          <div class="progress-bar-container">
-            <div class="progress-bar-fill" id="progressBarFill" style="width: 0%;"></div>
-          </div>
-        </div>
-
-        <div class="completed-state hidden" id="completedState">
-          <div class="completion-banner" id="completionBanner">
-            <div>
-              <h3 class="banner-title" id="bannerTitleText">Verification Status</h3>
-              <p class="banner-subtitle" id="bannerSubtitleText"></p>
-            </div>
-          </div>
-
-          <div class="metrics-grid">
-            <div class="metric-card">
-              <span class="metric-label">Total Rows</span>
-              <span class="metric-val" id="metricTotalElectors">0</span>
-              <span class="metric-sub">All Printed Cards</span>
-            </div>
-            <div class="metric-card">
-              <span class="metric-label">Net Male / Female / TG</span>
-              <span class="metric-val text-blue" id="metricGenderBreakdown">0 / 0 / 0</span>
-              <span class="metric-sub" id="metricSummaryExpected">Summary: -</span>
-            </div>
-            <div class="metric-card">
-              <span class="metric-label">Needs Review</span>
-              <span class="metric-val text-amber" id="metricFlagged">0</span>
-              <span class="metric-sub">Flagged Rows</span>
-            </div>
-            <div class="metric-card">
-              <span class="metric-label">Deleted</span>
-              <span class="metric-val" style="color:#F87171;" id="metricDeleted">0</span>
-              <span class="metric-sub">Excluded to report</span>
-            </div>
-          </div>
-
-          <div class="download-action-bar">
-            <button type="button" class="btn btn-success" id="downloadVotersBtn">Download voters.xlsx (7 Columns)</button>
-            <button type="button" class="btn btn-secondary" id="downloadReportBtn">Download verification_report.xlsx</button>
-            <button type="button" class="btn btn-secondary hidden" id="downloadBatchZipBtn">Download Batch ZIP</button>
-          </div>
-        </div>
-
-        <!-- Batch Queue Table -->
-        <div class="hidden" id="batchQueuePanel" style="margin-top:18px;">
-          <h3 style="font-size:14px; margin-bottom:8px;">Batch Queue</h3>
-          <div class="table-responsive-wrap" style="max-height:220px;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>PDF File</th>
-                  <th>Job State</th>
-                  <th>Reconciliation</th>
-                  <th>Rows</th>
-                  <th>Review</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="batchQueueBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <!-- Review Screen & Side-by-Side Card Image Inspector -->
-    <section class="panel table-panel hidden" id="tableSection">
-      <div class="table-header-row">
-        <div>
-          <h2>Review Screen &amp; Inline Verification Editor (<span id="activeFileNameLabel">-</span>)</h2>
-          <p class="section-desc">Click any row to view its printed card image. `voters.xlsx` exports the 7 active columns (Father Name only when label is Father; DELETED entries excluded to `verification_report.xlsx`).</p>
-        </div>
-        <div class="table-actions">
-          <button type="button" class="btn btn-save" id="saveEditedBtn">Save &amp; Export Updated Excel</button>
-        </div>
-      </div>
-
-      <!-- Card Image Inspector Banner -->
-      <div id="cardInspectorBox" class="hidden" style="display:flex; gap:20px; align-items:center; background:rgba(15,23,42,0.85); border:1px solid rgba(59,130,246,0.35); border-radius:12px; padding:14px; margin-bottom:16px; flex-wrap:wrap;">
-        <div style="flex:0 0 auto;">
-          <img id="inspectorCardImg" src="" alt="Selected Card Crop" style="max-width:380px; max-height:175px; border-radius:6px; border:1px solid #334155; background:#fff;">
-        </div>
-        <div style="flex:1; min-width:260px;">
-          <div style="font-size:13px; font-weight:700; color:#93C5FD;" id="inspectorTitle">Card Preview</div>
-          <div style="font-size:12px; color:#FBBF24; margin-top:6px;" id="inspectorReason"></div>
-          <div style="font-size:12px; color:#94A3B8; margin-top:6px;">
-            Quick mark status:
-            <button type="button" class="filter-tab" id="markOkBtn">Mark OK</button>
-            <button type="button" class="filter-tab" id="markReviewBtn">Mark REVIEW</button>
-            <button type="button" class="filter-tab" id="markDeletedBtn">Mark DELETED</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="table-filter-bar">
-        <div class="search-box">
-          <input type="text" id="tableSearchInput" placeholder="Search by Serial No, Voter ID, Name, Father, House No, Review Reason...">
-        </div>
-        <div class="filter-tabs">
-          <button type="button" class="filter-tab active" data-filter="all">All (<span id="countAll">0</span>)</button>
-          <button type="button" class="filter-tab" data-filter="flagged">Needs Review (<span id="countFlagged">0</span>)</button>
-          <button type="button" class="filter-tab" data-filter="deleted">Deleted (<span id="countDeleted">0</span>)</button>
-          <button type="button" class="filter-tab" data-filter="ok">OK (<span id="countOk">0</span>)</button>
-        </div>
-      </div>
-
-      <div class="table-responsive-wrap">
-        <table class="data-table" id="votersDataTable">
-          <thead>
-            <tr>
-              <th>Card</th>
-              <th>Serial No</th>
-              <th>Voter ID</th>
-              <th>Name</th>
-              <th>Father Name</th>
-              <th>House No</th>
-              <th>Age</th>
-              <th>Gender</th>
-              <th>Relation Type</th>
-              <th>Relation Name</th>
-              <th>Status</th>
-              <th>Review Reason</th>
-              <th>Page</th>
-            </tr>
-          </thead>
-          <tbody id="votersTableBody"></tbody>
-        </table>
-      </div>
-      <div class="table-footer-info" id="tableFooterInfo">Showing records</div>
-    </section>
-  </div>
-
-  <script src="/static/app.js"></script>
-</body>
-</html>
+<header><nav><a href="/" class="brand"><svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="10" fill="#07845c"/><path d="M8 11l9-5 9 5-9 5z" fill="white"/><path d="M8 17l9 5 9-5M8 23l9 5 9-5" fill="none" stroke="#bffbe2" stroke-width="2.6" stroke-linecap="round"/></svg>Sheetlift</a>
+<button id="help">How it works</button>
+<a class="roll" href="/static/rolls.html" title="Electoral Roll Converter · Review Screen">Electoral rolls ↗</a>
+</nav></header>
+<main>
+<h1>PDF to <span>Excel</span></h1>
+<p class="intro">Turn PDF tables and scanned pages into editable Excel spreadsheets.</p>
+<section>
+<div id="zone">
+<svg class="art" viewBox="0 0 260 112" aria-hidden="true">
+<defs>
+<linearGradient id="paper" x2=".3" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#f5f8fa"/></linearGradient>
+<g id="doc"><path d="M10 1H52L72 21V82Q72 91 63 91H10Q1 91 1 82V10Q1 1 10 1Z" fill="url(#paper)" stroke="#cddcd7"/><path d="M52 1V14Q52 21 59 21H72" fill="#e4eeea" stroke="#cddcd7"/></g>
+</defs>
+<g class="paper" transform="translate(15 16) rotate(-10 36 45)"><use href="#doc"/><path d="M14 24H39M14 33H57M14 42H48" stroke="#ced8de" stroke-width="4" stroke-linecap="round"/><rect x="-6" y="51" width="57" height="28" rx="6" fill="#ef554d"/><text x="22" y="71">PDF</text></g>
+<path d="M103 56H152" stroke="#54b693" stroke-width="3" stroke-dasharray="1 7" stroke-linecap="round"/><path d="M145 48L154 56L145 64" stroke="#11956b" stroke-width="3" fill="none" stroke-linecap="round"/>
+<g class="paper" transform="translate(176 15) rotate(10 36 45)"><use href="#doc"/><rect x="15" y="28" width="46" height="47" rx="3" fill="#a5e5c7"/><path d="M15 39H61M15 51H61M15 63H61M30 28V75M46 28V75" stroke="white" stroke-width="2"/><rect x="-7" y="42" width="39" height="39" rx="6" fill="#078652"/><text x="13" y="70" style="font-size:25px">X</text></g>
+</svg>
+<h2 id="title">Drop your PDF here</h2>
+<p id="detail" role="status">or choose a file from your device</p>
+<input type="file" accept=".pdf,application/pdf" id="file" hidden>
+<button id="primary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V3M6 9l6-6 6 6M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg><span>Choose PDF</span></button>
+<button hidden id="reset">Start over</button>
+<small id="limit">PDF only · Up to 50 MB · 300 pages</small>
+</div>
+<details><summary><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h5m5 0h8M3 17h10m5 0h3"/><circle cx="10" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg>Conversion settings <span id="summary">Auto-detect</span><i></i></summary>
+<div class="options">
+<label>Extraction<select id="mode"><option value="auto">Auto-detect</option><option value="digital">Skip OCR</option><option value="ocr">Force OCR</option><option value="lines">Text lines</option></select></label>
+<label>OCR language<select id="lang"><option value="eng">English</option></select></label>
+<label>Cell format<select id="format"><option value="false">Detect numbers</option><option value="true">Keep as text</option></select></label>
+</div></details>
+</section>
+<p class="demo">No PDF handy? <button id="sample">Try a sample PDF →</button></p>
+</main>
+<dialog><form method="dialog"><button aria-label="Close">×</button></form><h2>How it works</h2>
+<p>Choose a PDF or drop it onto the converter. Each page gets its own worksheet. Download the Excel file when it’s ready.</p>
+<p>Auto-detect reads embedded text first and uses OCR on pages without text. Use Force OCR for scans with a partial text layer. Choose Text lines for prose.</p>
+<p>Check the result against your PDF, especially scans, merged cells and complex layouts. Use Keep as text for identifiers and exact number formatting.</p>
+<p>General conversion runs on this server without a saved conversion history. The electoral roll tool has a separate review and storage workflow.</p></dialog>
+</body></html>

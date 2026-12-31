@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Electoral Roll PDF to Excel Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app-background">
+    <div class="glow-orb orb-1"></div>
+    <div class="glow-orb orb-2"></div>
+  </div>
+
+  <div class="app-container">
+    <header class="app-header">
+      <div class="header-brand">
+        <div class="logo-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">Electoral Roll Converter</h1>
+          <p class="brand-subtitle">Local OCR, Reconciliation, Card-Image Review Screen &amp; Batch Export (Voters / Review / Summary)</p>
+        </div>
+      </div>
+      <div class="header-meta">
+        <a href="/" style="color:#076948">← PDF to Excel</a>
+        <span class="badge badge-success">Local OCR · No Guesswork</span>
+      </div>
+    </header>
+
+    <main class="workspace-grid">
+      <section class="panel upload-panel" id="uploadSection">
+        <div class="panel-header">
+          <h2>Upload Electoral Roll PDF(s)</h2>
+          <span class="panel-tag">Single or Batch</span>
+        </div>
+
+        <div class="dropzone" id="pdfDropzone">
+          <input type="file" id="pdfFileInput" accept=".pdf" multiple class="file-input-hidden">
+          <div class="dropzone-content" id="dropzonePrompt">
+            <div class="upload-icon-circle">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <h3 class="dropzone-title">Drag &amp; drop one or more PDFs here</h3>
+            <p class="dropzone-desc">or click to select single or batch Electoral Roll PDFs</p>
+            <span class="file-spec">Outputs unified workbook: Voters, Review (with card images), Summary</span>
+          </div>
+
+          <div class="selected-file-card hidden" id="selectedFileCard">
+            <div class="file-details">
+              <span class="file-name" id="fileNameDisplay">sample_roll.pdf</span>
+              <span class="file-size" id="fileSizeDisplay">0.0 MB</span>
+            </div>
+            <button type="button" class="btn-icon" id="removeFileBtn" title="Clear selection">✕</button>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-block" id="startProcessBtn" disabled>
+          <span class="btn-text">Start Extraction</span>
+        </button>
+
+        <div class="feature-pills">
+          <div class="feature-pill">300 / 400 DPI Local OCR</div>
+          <div class="feature-pill">Summary Reconciliation</div>
+          <div class="feature-pill">Side-by-Side Card Review</div>
+          <div class="feature-pill">Batch ZIP Export</div>
+        </div>
+      </section>
+
+      <section class="panel status-panel" id="statusSection">
+        <div class="idle-state" id="idlePlaceholder">
+          <h3>Ready for Processing</h3>
+          <p>Select one PDF or a batch of PDFs to extract every printed voter card, detect deleted marks, reconcile against the Summary page, and review flagged rows beside their card images.</p>
+        </div>
+
+        <div class="processing-state hidden" id="processingState">
+          <div class="progress-header">
+            <div class="progress-meta">
+              <span class="stage-tag" id="currentStageBadge">PROCESSING</span>
+              <span class="progress-percent" id="progressPercentDisplay">0%</span>
+            </div>
+            <p class="progress-message" id="progressMessageDisplay">Starting...</p>
+          </div>
+          <div class="progress-bar-container">
+            <div class="progress-bar-fill" id="progressBarFill" style="width: 0%;"></div>
+          </div>
+        </div>
+
+        <div class="completed-state hidden" id="completedState">
+          <div class="completion-banner" id="completionBanner">
+            <div>
+              <h3 class="banner-title" id="bannerTitleText">Verification Status</h3>
+              <p class="banner-subtitle" id="bannerSubtitleText"></p>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <span class="metric-label">Total Rows</span>
+              <span class="metric-val" id="metricTotalElectors">0</span>
+              <span class="metric-sub">All Printed Cards</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Net Male / Female / TG</span>
+              <span class="metric-val text-blue" id="metricGenderBreakdown">0 / 0 / 0</span>
+              <span class="metric-sub" id="metricSummaryExpected">Summary: -</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Needs Review</span>
+              <span class="metric-val text-amber" id="metricFlagged">0</span>
+              <span class="metric-sub">Flagged Rows</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Deleted</span>
+              <span class="metric-val" style="color:#F87171;" id="metricDeleted">0</span>
+              <span class="metric-sub">Excluded to report</span>
+            </div>
+          </div>
+
+          <div class="download-action-bar">
+            <button type="button" class="btn btn-success" id="downloadVotersBtn">Download voters.xlsx (7 Columns)</button>
+            <button type="button" class="btn btn-secondary" id="downloadReportBtn">Download verification_report.xlsx</button>
+            <button type="button" class="btn btn-secondary hidden" id="downloadBatchZipBtn">Download Batch ZIP</button>
+          </div>
+        </div>
+
+        <!-- Batch Queue Table -->
+        <div class="hidden" id="batchQueuePanel" style="margin-top:18px;">
+          <h3 style="font-size:14px; margin-bottom:8px;">Batch Queue</h3>
+          <div class="table-responsive-wrap" style="max-height:220px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>PDF File</th>
+                  <th>Job State</th>
+                  <th>Reconciliation</th>
+                  <th>Rows</th>
+                  <th>Review</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="batchQueueBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Review Screen & Side-by-Side Card Image Inspector -->
+    <section class="panel table-panel hidden" id="tableSection">
+      <div class="table-header-row">
+        <div>
+          <h2>Review Screen &amp; Inline Verification Editor (<span id="activeFileNameLabel">-</span>)</h2>
+          <p class="section-desc">Click any row to view its printed card image. `voters.xlsx` exports the 7 active columns (Father Name only when label is Father; DELETED entries excluded to `verification_report.xlsx`).</p>
+        </div>
+        <div class="table-actions">
+          <button type="button" class="btn btn-save" id="saveEditedBtn">Save &amp; Export Updated Excel</button>
+        </div>
+      </div>
+
+      <!-- Card Image Inspector Banner -->
+      <div id="cardInspectorBox" class="hidden" style="display:flex; gap:20px; align-items:center; background:rgba(15,23,42,0.85); border:1px solid rgba(59,130,246,0.35); border-radius:12px; padding:14px; margin-bottom:16px; flex-wrap:wrap;">
+        <div style="flex:0 0 auto;">
+          <img id="inspectorCardImg" src="" alt="Selected Card Crop" style="max-width:380px; max-height:175px; border-radius:6px; border:1px solid #334155; background:#fff;">
+        </div>
+        <div style="flex:1; min-width:260px;">
+          <div style="font-size:13px; font-weight:700; color:#93C5FD;" id="inspectorTitle">Card Preview</div>
+          <div style="font-size:12px; color:#FBBF24; margin-top:6px;" id="inspectorReason"></div>
+          <div style="font-size:12px; color:#94A3B8; margin-top:6px;">
+            Quick mark status:
+            <button type="button" class="filter-tab" id="markOkBtn">Mark OK</button>
+            <button type="button" class="filter-tab" id="markReviewBtn">Mark REVIEW</button>
+            <button type="button" class="filter-tab" id="markDeletedBtn">Mark DELETED</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-filter-bar">
+        <div class="search-box">
+          <input type="text" id="tableSearchInput" placeholder="Search by Serial No, Voter ID, Name, Father, House No, Review Reason...">
+        </div>
+        <div class="filter-tabs">
+          <button type="button" class="filter-tab active" data-filter="all">All (<span id="countAll">0</span>)</button>
+          <button type="button" class="filter-tab" data-filter="flagged">Needs Review (<span id="countFlagged">0</span>)</button>
+          <button type="button" class="filter-tab" data-filter="deleted">Deleted (<span id="countDeleted">0</span>)</button>
+          <button type="button" class="filter-tab" data-filter="ok">OK (<span id="countOk">0</span>)</button>
+        </div>
+      </div>
+
+      <div class="table-responsive-wrap">
+        <table class="data-table" id="votersDataTable">
+          <thead>
+            <tr>
+              <th>Card</th>
+              <th>Serial No</th>
+              <th>Voter ID</th>
+              <th>Name</th>
+              <th>Father Name</th>
+              <th>House No</th>
+              <th>Age</th>
+              <th>Gender</th>
+              <th>Relation Type</th>
+              <th>Relation Name</th>
+              <th>Status</th>
+              <th>Review Reason</th>
+              <th>Page</th>
+            </tr>
+          </thead>
+          <tbody id="votersTableBody"></tbody>
+        </table>
+      </div>
+      <div class="table-footer-info" id="tableFooterInfo">Showing records</div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
