@@ -1,7 +1,7 @@
 """Step 2: Missing page, low-count grid, and missing/out-of-range serial card recovery."""
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.cross_verifier_agent.models import AgentWorkItem, PageRecoveryRecord, ProblemCategory
 from src.cross_verifier_agent.tools import CrossVerificationTools
@@ -30,6 +30,7 @@ def run_page_and_card_recovery(
     pdf_path: Path,
     work_items: List[AgentWorkItem],
     context: Dict[str, Any],
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[PageRecoveryRecord], Dict[int, Dict[int, Tuple[int, int, int, int]]]]:
     """
     Execute Step 2:
@@ -55,11 +56,14 @@ def run_page_and_card_recovery(
     # Step 2A: Fix PAGE_FAILED_OR_SKIPPED & TOO_FEW_CARDS first
     page_items = [it for it in work_items if it.category in (ProblemCategory.PAGE_FAILED_OR_SKIPPED, ProblemCategory.TOO_FEW_CARDS)]
     handled_pages: Set[int] = set()
-    for it in page_items:
+    unique_page_nos = sorted({it.page_no for it in page_items if it.page_no is not None})
+    for idx_pg, it in enumerate(page_items):
         pno = it.page_no
         if pno is None or pno in handled_pages:
             continue
         handled_pages.add(pno)
+        if progress_callback:
+            progress_callback(len(handled_pages), max(1, len(unique_page_nos)), f"Inspecting Page {pno} ({len(handled_pages)}/{len(unique_page_nos)})")
         plog = context["page_logs_by_no"].get(pno, {})
         cards_before = int(plog.get("card_count", 0))
 
