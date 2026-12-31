@@ -102,30 +102,41 @@ def run_cell_reverification_loop(
     row_by_xl: Dict[int, Dict[str, Any]] = {r["excel_row"]: r for r in excel_rows if "excel_row" in r}
     row_by_epic: Dict[str, Dict[str, Any]] = {r["Voter ID"]: r for r in excel_rows if r.get("Voter ID")}
 
-    # Compute resolution-normalized DPI dynamically (~4200px page width -> ~1300px per card cleanly, fast across 587pt and 1983pt PDFs)
+    # Compute normalized DPIs (~2600px crisp OCR width; detect once per page at ~1500px width)
     base_probe = tools.render_page(pdf_path, 1, dpi=72)
     pt_w = max(400.0, float(base_probe.width))
-    primary_dpi = max(150, min(520, int(round(4200.0 * 72.0 / pt_w))))
-    zoom_dpi = max(210, min(620, int(round(5400.0 * 72.0 / pt_w))))
+    detect_dpi = max(140, min(200, int(round(1500.0 * 72.0 / pt_w))))
+    primary_dpi = max(160, min(340, int(round(2600.0 * 72.0 / pt_w))))
 
-    page_renders: Dict[Tuple[int, int], Image.Image] = {}
-    page_bboxes: Dict[Tuple[int, int], Dict[int, Tuple[int, int, int, int]]] = {}
+    page_renders: Dict[int, Image.Image] = {}
+    # Store fractional boxes forever per page (<50KB RAM total) so detect_cards runs AT MOST ONCE per page!
+    page_frac_bboxes: Dict[int, Dict[int, Tuple[float, float, float, float]]] = {}
 
     def get_page_and_bbox(page_no: int, card_idx: int, dpi: int) -> Tuple[Optional[Image.Image], Optional[Tuple[int, int, int, int]]]:
-        pk = (page_no, dpi)
-        if pk not in page_renders:
-            img = tools.render_page(pdf_path, page_no, dpi=dpi)
-            cards, deskewed = tools.detect_cards(img, page_no, try_alternate_params=False)
+        if page_no not in page_frac_bboxes:
+            d_img = tools.render_page(pdf_path, page_no, dpi=detect_dpi)
+            cards, det_deskewed = tools.detect_cards(d_img, page_no, try_alternate_params=False)
             if not cards:
-                cards, deskewed = tools.detect_cards(img, page_no, try_alternate_params=True)
-            page_renders[pk] = deskewed
-            page_bboxes[pk] = {c["card_index"]: tuple(c["bbox"]) for c in cards}
-            # Bound memory footprint
+                cards, det_deskewed = tools.detect_cards(d_img, page_no, try_alternate_params=True)
+            dw, dh = max(1, det_deskewed.width), max(1, det_deskewed.height)
+            page_frac_bboxes[page_no] = {
+                c["card_index"]: (c["bbox"][0] / dw, c["bbox"][1] / dh, c["bbox"][2] / dw, c["bbox"][3] / dh)
+                for c in cards
+            }
+        if page_no not in page_renders:
+            raw_img = tools.render_page(pdf_path, page_no, dpi=primary_dpi)
+            deskewed, _ = tools.layout_detector.deskew_image(raw_img)
             if len(page_renders) > 6:
                 oldest = next(iter(page_renders))
                 del page_renders[oldest]
-                page_bboxes.pop(oldest, None)
-        return page_renders[pk], page_bboxes[pk].get(card_idx)
+            page_renders[page_no] = deskewed
+        p_img = page_renders[page_no]
+        fb = page_frac_bboxes[page_no].get(card_idx)
+        if not fb:
+            return p_img, None
+        pw, ph = p_img.width, p_img.height
+        bbox = (int(round(fb[0] * pw)), int(round(fb[1] * ph)), int(round(fb[2] * pw)), int(round(fb[3] * ph)))
+        return p_img, bbox
 
     # Memoize identical (page, card, dpi, zone, engine, variant, psm) OCR reads across fields on the same card
     ocr_memo: Dict[Tuple[int, int, int, str, str, str, Optional[int]], Tuple[str, float]] = {}
@@ -272,7 +283,7 @@ def run_cell_reverification_loop(
         vlm_matched_winner: Optional[Tuple[str, str, int, List[str]]] = None
 
         for attempt_no in range(1, max_attempts + 1):
-            use_dpi = zoom_dpi if attempt_no == 5 else primary_dpi
+            use_dpi = primary_dpi
             page_img, bbox = get_page_and_bbox(pno, cidx, use_dpi)
             if page_img is None or bbox is None:
                 continue
@@ -323,24 +334,20 @@ def run_cell_reverification_loop(
                 if attempt_no == 1:
                     td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "enlarge_3x_clean", psm=6)
                     ext = extractor.parse_text_block(td)
-                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
-                    ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_clean", str(ext.get(extract_key) or "")))
-                    method_reads.append(("rapid_details_clean", str(ext_r.get(extract_key) or "")))
                     method_reads.append((f"tess_{strip_name}_clean", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "enlarge_3x_clean", psm=7)[0]))
                 elif attempt_no == 2:
                     td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "otsu_binary", psm=6)
                     ext = extractor.parse_text_block(td)
-                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "otsu_binary")
-                    ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_otsu", str(ext.get(extract_key) or "")))
-                    method_reads.append(("rapid_details_otsu", str(ext_r.get(extract_key) or "")))
                     method_reads.append((f"tess_{strip_name}_otsu", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "otsu_binary", psm=6)[0]))
                 elif attempt_no == 3:
                     td, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "clahe_sharp_3x", psm=6)
                     ext = extractor.parse_text_block(td)
+                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
+                    ext_r = extractor.parse_text_block(rd)
                     method_reads.append(("tess_details_clahe", str(ext.get(extract_key) or "")))
-                    method_reads.append((f"rapid_{strip_name}_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "rapidocr", "clahe_sharp_3x")[0]))
+                    method_reads.append(("rapid_details_clean", str(ext_r.get(extract_key) or "")))
                 elif attempt_no == 4:
                     txt, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "stamp_clean_3x", psm=6)
                     ext = extractor.parse_text_block(txt)
@@ -351,15 +358,11 @@ def run_cell_reverification_loop(
                     val_ad = ext_ad.get("raw_gender_text") or "" if col_name == "Gender" else (str(ext_ad.get("age")) if ext_ad.get("age") else ext_ad.get("raw_age_text") or "")
                     method_reads.append(("tess_details_adaptive", val_ad))
                 elif attempt_no == 5:
-                    tdz, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "enlarge_3x_clean", psm=6)
-                    ext_z = extractor.parse_text_block(tdz)
-                    rd, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "clahe_sharp_3x")
-                    ext_r = extractor.parse_text_block(rd)
-                    method_reads.append(("tess_details_zoom", str(ext_z.get(extract_key) or "")))
-                    method_reads.append(("rapid_details_zoom", str(ext_r.get(extract_key) or "")))
+                    method_reads.append((f"tess_{strip_name}_clahe", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "clahe_sharp_3x", psm=7)[0]))
+                    method_reads.append((f"tess_{strip_name}_adaptive", run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_name, "line", "tesseract", "adaptive_mean", psm=7)[0]))
 
             else:
-                # Name, Father Name, House No: re-read freshly from original PDF details zone (Tesseract + RapidOCR)
+                # Name, Father Name, House No: fast independent Tesseract variants first, escalating to RapidOCR in Attempt 3+
                 key_name = _RELATION_MAP.get(col_name, "name")
                 strip_map = {"Name": "name_strip", "Father Name": "father_strip", "House No": "house_strip"}
                 if attempt_no == 1:
@@ -370,30 +373,32 @@ def run_cell_reverification_loop(
                         item.action_taken = "Confirmed non-Father card; Father Name stays blank"
                         non_father_serials.add(ser_key)
                         break
-                    r1, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
-                    ext_r1 = extractor.parse_text_block(r1)
                     method_reads.append(("tess_details_clean", str(ext.get(key_name) or "")))
-                    method_reads.append(("rapid_details_clean", str(ext_r1.get(key_name) or "")))
                 elif attempt_no == 2:
                     t2, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "otsu_binary", psm=6)
                     ext2 = extractor.parse_text_block(t2)
-                    r2, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "otsu_binary")
-                    ext_r2 = extractor.parse_text_block(r2)
                     method_reads.append(("tess_details_otsu", str(ext2.get(key_name) or "")))
-                    method_reads.append(("rapid_details_otsu", str(ext_r2.get(key_name) or "")))
                 elif attempt_no == 3:
                     t3, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "clahe_sharp_3x", psm=6)
                     ext3 = extractor.parse_text_block(t3)
+                    r1, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "rapidocr", "enlarge_3x_clean")
+                    ext_r1 = extractor.parse_text_block(r1)
                     method_reads.append(("tess_details_clahe", str(ext3.get(key_name) or "")))
+                    method_reads.append(("rapid_details_clean", str(ext_r1.get(key_name) or "")))
                 elif attempt_no == 4:
                     t4, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, "details", "details", "tesseract", "stamp_clean_3x", psm=6)
                     ext4 = extractor.parse_text_block(t4)
                     method_reads.append(("tess_details_stamp", str(ext4.get(key_name) or "")))
                 elif attempt_no == 5:
-                    rt, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_map.get(col_name, "details"), "line", "rapidocr", "clahe_sharp_3x")
-                    if ":" in rt:
-                        rt = rt.split(":", 1)[1]
-                    method_reads.append(("rapid_strip_zoom", rt))
+                    strip_k = strip_map.get(col_name, "details")
+                    ts, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_k, "line", "tesseract", "clahe_sharp_3x", psm=6)
+                    if ":" in ts:
+                        ts = ts.split(":", 1)[1]
+                    ta, _ = run_card_ocr(page_img, bbox, pno, cidx, use_dpi, strip_k, "line", "tesseract", "adaptive_mean", psm=6)
+                    if ":" in ta:
+                        ta = ta.split(":", 1)[1]
+                    method_reads.append(("tess_strip_zoom", ts))
+                    method_reads.append(("tess_strip_adaptive", ta))
 
             page_cum_start = context.get("page_cum_start") or {}
             page_plausible_min = max(1, int(page_cum_start.get(pno, 0)) - 20) if page_cum_start else None
@@ -505,7 +510,7 @@ def run_cell_reverification_loop(
             stats["sent_to_human"] += 1
             done_state[item.item_id] = {"resolved": False, "human_entry": hq.model_dump()}
 
-        if checkpoint_path and (idx_it + 1) % 10 == 0:
+        if checkpoint_path and (idx_it + 1) % 5 == 0:
             checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
             checkpoint_path.write_text(json.dumps(done_state, indent=2), encoding="utf-8")
 
