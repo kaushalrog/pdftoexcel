@@ -56,6 +56,7 @@ class CrossVerificationTools:
         self.ollama_vision_model = ollama_vision_model
         self._page_cache: Dict[Tuple[str, int, int, int], Image.Image] = {}
         self._card_cache: Dict[Tuple[str, int, int, bool], List[Dict[str, Any]]] = {}
+        self._zone_cache: Dict[Tuple[int, int, int, int, int], Any] = {}
 
     def get_work_list(
         self,
@@ -144,7 +145,14 @@ class CrossVerificationTools:
             "col_idx": 1,
             "card_id": "probe",
         }
-        zones = self.zone_cropper.crop_card(page_img, card_meta)
+        zkey = (id(page_img), x, y, w, h)
+        if zkey in self._zone_cache:
+            zones = self._zone_cache[zkey]
+        else:
+            zones = self.zone_cropper.crop_card(page_img, card_meta)
+            if len(self._zone_cache) > 64:
+                self._zone_cache.clear()
+            self._zone_cache[zkey] = zones
 
         if zone_name == "serial":
             return zones.serial_image
@@ -248,6 +256,8 @@ class CrossVerificationTools:
         is_line = zone_type in ("serial", "epic", "line")
         proc = self.preprocess_variant(zone_img, variant, is_single_line=is_line)
         if engine == "rapidocr":
+            if zone_type == "details":
+                return self.ocr_engine.ocr_paddle(proc)
             return self.ocr_engine.ocr_neural_line(proc)
 
         whitelist = None
