@@ -484,6 +484,11 @@ class ReverseCrossVerificationAgent:
         )
 
         emit("AGENT_STEP3", 55.0, f"Re-reading {len(work_list_before.items)} flagged/missing items from original PDF...")
+
+        def on_step3_progress(done_cnt: int, total_cnt: int, detail: str):
+            pct = round(55.0 + (done_cnt / max(1, total_cnt)) * 29.0, 1)
+            emit("AGENT_STEP3", pct, f"Step 3 ({done_cnt}/{total_cnt}): {detail}")
+
         rows_final, changes, human_queue, loop_stats = run_cell_reverification_loop(
             tools=self.tools,
             pdf_path=pdf_path,
@@ -495,6 +500,7 @@ class ReverseCrossVerificationAgent:
             enable_vision_model=self.enable_vision_model,
             human_protected_keys=human_protected_keys,
             max_attempts=5,
+            progress_callback=on_step3_progress,
         )
 
         emit("AGENT_STEP5", 85.0, "Writing voters_verified.xlsx & reopening to reconcile...")
