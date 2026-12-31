@@ -1,0 +1,42 @@
+{
+  "profile_id": "eci_ap_eng_3col",
+  "version": "1.0.0",
+  "description": "ECI Standard Portrait 3-Column Electoral Roll (English)",
+  "state_hint": "AP",
+  "language": "eng",
+  "script": "Latin",
+  "approved": true,
+  "approved_by": "system_default",
+  "approved_at": "2026-12-31T00:00:00Z",
+  "fingerprint_rules": {
+    "page_aspect_ratio_range": [0.64, 0.78],
+    "expected_cols": 3,
+    "card_aspect_range": [1.7, 3.4],
+    "header_keywords": ["ELECTORAL ROLL", "Assembly Constituency", "Section No", "Part No", "Name", "House Number", "Age", "Gender"]
+  },
+  "grid_shape": {
+    "expected_cols": 3,
+    "expected_rows_max": 10,
+    "min_card_width_ratio": 0.18,
+    "max_card_width_ratio": 0.45,
+    "min_card_height_ratio": 0.05,
+    "max_card_height_ratio": 0.16
+  },
+  "card_zones": {
+    "header_height_ratio": 0.27,
+    "serial_box_max_x_ratio": 0.45,
+    "photo_side": "right",
+    "photo_x_start_ratio": 0.74,
+    "details_right_limit_ratio": 0.735
+  },
+  "labels_config_path": "config/labels.json",
+  "deletion_marks": {
+    "stamp_keywords": ["DELETED"],
+    "badge_codes": ["E", "S", "R", "M", "Q"],
+    "modification_marker": "#"
+  },
+  "summary_format": {
+    "section_keywords": ["SUMMARY OF ELECTORS", "SUMMARY OF ROLL"],
+    "row_labels": ["Mother Roll", "Additions", "Deletions", "After This Revision"]
+  }
+}
