@@ -23,8 +23,13 @@ from src.models import (
     VoterRecord,
 )
 from src.pipeline import ElectoralRollPipeline
+from src.review.router import router as review_v2_router
+from src.security import configure_secure_logging
+
+configure_secure_logging()
 
 app = FastAPI(title="Electoral Roll PDF to Excel Studio", version="2.0.0")
+app.include_router(review_v2_router)
 
 app.add_middleware(
     CORSMiddleware,
