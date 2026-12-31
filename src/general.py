@@ -78,7 +78,16 @@ def ocr(page, lang):
                     and 5 <= w <= 20 and .75 <= w/h <= 1.35
                     and (ink[y:y+h, x:x+w] > 100).mean() > .65):
                 token = '•'
-            words.append((x, y, x+w, y+h, token.strip(), data["block_num"][i] if prose else 0))
+            block = data["block_num"][i] if prose else 0
+            if prose:
+                # Tesseract may group a running header and a page number as
+                # one column. Read marginal lines across the page instead.
+                center = (y + h/2) / pix.height
+                if center < .035:
+                    block = -1
+                elif center > .965:
+                    block = -2
+            words.append((x, y, x+w, y+h, token.strip(), block))
     return words
 
 
@@ -147,7 +156,9 @@ def extract(page, mode, lang):
         blocks = {}
         for w in words:
             blocks.setdefault(w[5], []).append(w)
-        return [row for block in blocks.values()
+        top = blocks.pop(-1, [])
+        bottom = blocks.pop(-2, [])
+        return [row for block in [top, *blocks.values(), bottom]
                 for row in layout(block, mode == 'lines', scanned=True)], True
     if mode == 'lines' or not words:
         return layout(words, True), False
