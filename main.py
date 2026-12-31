@@ -11,7 +11,9 @@ from rich.table import Table
 from src.config import LABELS_CONFIG_PATH, OUTPUT_DIR
 from src.models import ProgressUpdate
 from src.pipeline import ElectoralRollPipeline
+from src.security import configure_secure_logging
 
+configure_secure_logging()
 console = Console()
 
 
