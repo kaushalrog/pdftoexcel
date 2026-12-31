@@ -255,10 +255,15 @@ document.addEventListener("DOMContentLoaded", () => {
   function updateStageStepper(stageText) {
     const upper = String(stageText || "").toUpperCase();
     const steps = Array.from(stageStepper.querySelectorAll("span[data-stage]"));
+    const agentMap = { AGENT_STEP1: 0, AGENT_STEP2: 1, AGENT_STEP3: 2, AGENT_STEP4: 3, AGENT_STEP5: 4, COMPLETED: 4 };
     let activeIdx = 0;
-    steps.forEach((el, idx) => {
-      if (upper.includes(el.getAttribute("data-stage"))) activeIdx = idx;
-    });
+    if (Object.prototype.hasOwnProperty.call(agentMap, upper)) {
+      activeIdx = agentMap[upper];
+    } else {
+      steps.forEach((el, idx) => {
+        if (upper.includes(el.getAttribute("data-stage"))) activeIdx = idx;
+      });
+    }
     steps.forEach((el, idx) => {
       el.classList.toggle("step-done", idx < activeIdx);
       el.classList.toggle("step-active", idx === activeIdx);
@@ -318,7 +323,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (job.status === "completed") {
         clearInterval(pollInterval);
         startProcessBtn.disabled = false;
-        showToast(`Completed ${job.filename}`, "success");
+        if (job.error) {
+          showToast(job.error, "error");
+        } else {
+          showToast(`Completed ${job.filename}`, "success");
+        }
         loadJobIntoReview(job);
       } else if (job.status === "failed") {
         clearInterval(pollInterval);
@@ -441,9 +450,12 @@ document.addEventListener("DOMContentLoaded", () => {
     else if (status === "NOT VERIFIED") completionBanner.classList.add("verdict-fail");
     else completionBanner.classList.add("verdict-warn");
 
-    const step2Note = rv.total_rows_checked != null
-      ? `Step 2: ${rv.filled_on_reverification || 0} filled, ${rv.replaced_on_reverification || 0} replaced, ${rv.blank_cells_remaining || 0} blank remaining.`
-      : "";
+    const ag = res.agent_summary || {};
+    const step2Note = ag.active_rows != null
+      ? `Reverse Agent: ${res.agent_changes_count || 0} changes logged, Missing ${ag.missing_rows_before ?? 0}->${ag.missing_rows_after ?? 0}, Blanks ${ag.blank_cells_before ?? 0}->${ag.blank_cells_after ?? 0}.`
+      : (rv.total_rows_checked != null
+        ? `Step 2: ${rv.filled_on_reverification || 0} filled, ${rv.replaced_on_reverification || 0} replaced, ${rv.blank_cells_remaining || 0} blank remaining.`
+        : "");
 
     verdictMetaLine.textContent = `${res.total_cards_detected || 0} cards localized across PDF`;
     bannerTitleText.textContent = `Reconciliation: ${status}`;
@@ -455,9 +467,11 @@ document.addEventListener("DOMContentLoaded", () => {
     metricSummaryExpected.textContent = sc.net_total != null
       ? `Summary Expected: ${sc.net_male}/${sc.net_female}/${sc.net_third} (Net ${sc.net_total})`
       : "Summary counts unavailable";
-    metricStep2Summary.textContent = rv.total_rows_checked != null
-      ? `Updated: ${(rv.filled_on_reverification || 0) + (rv.replaced_on_reverification || 0)} · Blank: ${rv.blank_cells_remaining || 0}`
-      : "Exported active rows";
+    metricStep2Summary.textContent = ag.active_rows != null
+      ? `Agent Updated: ${res.agent_changes_count || 0} · Missing: ${ag.missing_rows_after ?? 0}`
+      : (rv.total_rows_checked != null
+        ? `Updated: ${(rv.filled_on_reverification || 0) + (rv.replaced_on_reverification || 0)} · Blank: ${rv.blank_cells_remaining || 0}`
+        : "Exported active rows");
     metricFlagged.textContent = res.flagged_count || 0;
     metricDeleted.textContent = res.deleted_count || 0;
 
