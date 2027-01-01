@@ -95,3 +95,7 @@ python training/train_lines.py roll.pdf reviewed.xlsx candidate.bin --holdout
 ```
 
 This reserves every fifth active voter starting with the first. Compare the corresponding output rows against the reference before fitting on all rows without the flag. Check unseen documents separately. Deploy only the validated weights as static/letters.bin. Keep reference files, OCR responses, crops and intermediate training data private.
+
+On high-resolution image-only pages with a matching electoral grid, the browser detects boxes on a reduced preview and reads the original pixels. It separates voter ID letters and digits, checks matching letter shapes within that page, and retries incomplete cards. Corrections with competing OCR readings are highlighted. This path runs in the main browser upload flow. Speed varies by device, PDF layout and scan quality.
+
+Run the worker checks with `node --test tests/roll_reader.test.cjs` and the API suite with `python -m pytest -q`. For a real-document check, compare the seven fields against the printed cards on randomly sampled pages, including blank father fields for other relationships. Check missing and duplicate serials separately. Format validation alone cannot measure field accuracy.

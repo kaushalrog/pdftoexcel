@@ -21,6 +21,16 @@ export function raster(doc, index, force, detectRoll=true) {
         const gray = new Uint8Array(grid.getPixels());
         const cards = findCards(gray,grid.getWidth(),grid.getHeight());
         if (cards.length && (rollHint || cards.length>=2)) {
+          // Keep native high-resolution page pixels. The normalized grid
+          // above is used only to locate cards and detect deletion marks.
+          if (w>=1860 && w<=2200 && h<=3200 && !content) {
+            const original=draw(1);
+            try {
+              const scale=original.getWidth()/grid.getWidth();
+              return {width:original.getWidth(),height:original.getHeight(),scale,
+                gray:new Uint8Array(original.getPixels()),cards};
+            } finally { original.destroy(); }
+          }
           return {width:grid.getWidth(),height:grid.getHeight(),gray,cards,
                   deletions:/list of deletions/i.test(content.slice(0,500))};
         }

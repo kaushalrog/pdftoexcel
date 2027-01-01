@@ -84,3 +84,14 @@ def test_line_model_respects_wrapping_and_deletions():
     rows = grid_rows([card, dict(card, deleted=True)])
     assert rows[1:] == [['7', 'ABC1234567', 'First Last', 'Other', '05', '36', 'Male']]
     assert len(rows.excluded) == 1
+
+
+def test_relationship_words_in_names_and_wrapped_address():
+    from src.card_rows import fields
+    lines = ['5', 'ABC 1234567', 'Name : Hussain', 'Fathers Name : Fatima',
+             'House Number : 20/2,', 'FIRST STREET', 'Age : 26 Gender : Male']
+    assert fields(lines) == ['5', 'ABC1234567', 'Hussain', 'Fatima',
+                             '20/2, FIRST STREET', '26', 'Male']
+    assert fields(lines[:-1])[4:] == ['20/2, FIRST STREET', '', '']
+    lines[2:4] = ['Name : Fatima_ Ali', 'Husbands Name : Example']
+    assert fields(lines)[2:4] == ['Fatima Ali', '']

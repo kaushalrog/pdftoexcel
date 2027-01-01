@@ -85,13 +85,27 @@ def fields(lines):
     serial, epic, *body = lines
     serial = re.sub(r'\D', '', serial.replace('§', '5'))
     epic = re.sub(r'[^A-Za-z0-9]', '', epic).upper()
+    house_index = next((i for i, line in enumerate(body)
+                        if re.match(r'^House\s+N', line, re.I)), None)
+    if house_index is not None and house_index >= 2:
+        # A long address can occupy the final line, leaving no age printed.
+        end = len(body)-1 if re.search(r'\b(?:Ag[eo]|Gender|Male|Female|Transgender)\b', body[-1], re.I) else len(body)
+        body = body[:house_index] + [' '.join(body[house_index:end]),
+                                    body[-1] if end < len(body) else '']
     detail = ' '.join(body[:-2])
+    # A name may itself start with Hus, Mot or Fat. Prefer the printed
+    # relationship label at the beginning of a later line.
+    relation = next((i for i, line in enumerate(body[1:-2], 1)
+                     if re.match(r"^(?:Fa[tn]|Hus|Mo[tn]|Wife|Other|Guardian)\w*[’']?s?\s*Na", line, re.I)), None)
     split = re.split(r"\b(Fa[tn]\w*|Hus\w*|Mo[tn]\w*|Wife\w*|Other\w*|Guardian\w*)[’']?s?\s*(?:Na\w*)?",
-                     detail, maxsplit=1, flags=re.I)
+                     ' '.join(body[relation:-2]) if relation else detail, maxsplit=1, flags=re.I)
+    if relation:
+        split[0] = ' '.join(body[:relation])
     name = re.sub(r'^\s*Na\w*', '', split[0], flags=re.I)
     father = split[2] if len(split)==3 and split[1].lower().startswith('fa') else ''
 
     def clean(val):
+        val = re.sub(r'(?<=[a-zA-Z])\s*_+\s*(?=[a-zA-Z])', ' ', val)
         return val.strip(' :;=+!|>~').replace('!', 'I').replace('|', 'I')
 
     house = re.sub(r'^.*?House\s+\w+\.?', '', body[-2] if len(body)>1 else '', flags=re.I)

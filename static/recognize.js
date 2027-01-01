@@ -76,7 +76,9 @@ function enlarge(src,width,scale) {
 function readCards(page, recognize, zoom) {
   const results=[];
   const {gray,width,cards}=page;
-  const pitch=150, lineWidth=310;
+  const scale=page.scale||1;
+  const px=n=>Math.round(n*scale);
+  const pitch=px(150), lineWidth=px(310);
   for(let start=0;start<cards.length;start+=10) {
     const group=cards.slice(start,start+10);
     const stride=lineWidth*zoom;
@@ -84,24 +86,53 @@ function readCards(page, recognize, zoom) {
     const rows=group.map(c=>({deleted:!!c.deleted,lines:['','']}));
     group.forEach(({x,y,w,h,edge,photo},i)=>{
       function copy(left,top,right,bottom,dx,dy) {
+        [left,top,right,bottom,dx,dy]=[left,top,right,bottom,dx,dy].map(px);
         for(let r=top;r<bottom;r++) {
-          const src=(y+r)*width+x+left;
+          const src=(px(y)+r)*width+px(x)+left;
           const pos=(pitch*i+r-top+dy)*lineWidth+dx;
           packed.set(gray.subarray(src,src+right-left),pos);
         }
       }
       copy(Math.max(9,edge-55),9,edge-2,26,12,8);
       copy(w-122,7,w-5,27,165,6);
-      copy(6,34,Math.min(photo-3,lineWidth-12),Math.min(h-5,147),10,34);
+      // Separate the three-letter EPIC prefix from the numeric run so
+      // the OCR language model doesn't treat the whole ID as a number.
+      if(page.scale && zoom===1) {
+        const start=(pitch*i+px(6))*lineWidth+px(165);
+        let best=Infinity, split=0;
+        for(let j=px(54);j<=px(62);j++) {
+          let cost=Math.abs(j-px(58))*40;
+          for(let r=0;r<px(20);r++) cost+=255-packed[start+r*lineWidth+j];
+          if(cost<best) {best=cost;split=j;}
+        }
+        // Save the ink shape independently of the OCR prediction.
+        const mask=[];
+        let left=split, top=px(20), bottom=0;
+        for(let r=0;r<px(20);r++) for(let j=0;j<split;j++) {
+          if(packed[start+r*lineWidth+j]>=150) continue;
+          left=Math.min(left,j); top=Math.min(top,r); bottom=Math.max(bottom,r);
+        }
+        if(bottom>top && left<split) {
+          for(let r=top;r<=bottom;r++) for(let j=left;j<split;j++)
+            mask.push(255-packed[start+r*lineWidth+j]);
+          rows[i].prefix={mask,width:split-left,height:bottom-top+1};
+        }
+        for(let r=0;r<px(20);r++) {
+          const base=start+r*lineWidth;
+          packed.copyWithin(base-px(15),base,base+split);
+          packed.fill(255,base+split-px(15),base+split);
+        }
+      }
+      copy(6,34,Math.min(photo-3,298),Math.min(h-5,147),10,34);
     });
-    const pixels=enlarge(packed,lineWidth,zoom);
+    const pixels=zoom===1 ? packed : enlarge(packed,lineWidth,zoom);
 
     const words=recognize({gray:pixels,width:stride,height:pitch*group.length*zoom,packed:true});
     for (const [x,y,r,b,text] of words) {
       const center=(y+b)/(2*zoom);
-      const index=Math.floor(center/pitch),cy=center%pitch;
+      const index=Math.floor(center/pitch),cy=(center%pitch)/scale;
       if (!rows[index]) continue;
-      const line=cy<30 ? (x/zoom<115 ? 0 : 1) : 2+Math.round((cy-41)/16);
+      const line=cy<30 ? (x/zoom<115*scale ? 0 : 1) : 2+Math.round((cy-41)/16);
       const arr=rows[index].lines;
       while (arr.length<=line) arr.push('');
       arr[line]=(arr[line]+' '+text).trim();
@@ -109,6 +140,39 @@ function readCards(page, recognize, zoom) {
     results.push(...rows);
   }
   return results;
+}
+
+// Compare only the letter crops, aligned by their first ink pixel. Repeated
+// identical print on the same page can resolve an ambiguous OCR character.
+function checkPrefixes(cards) {
+  const labels=cards.map(c=>c.lines[1].match(/^([A-Z]{3})\s+\d{7}$/)?.[1]);
+  cards.forEach((card,i)=>{
+    const a=card.prefix;
+    const match=card.lines[1].match(/^(\S{2,4})\s+(\d{7})$/);
+    if(!a || !match) return;
+    const counts=new Map();
+    for(let j=0;j<cards.length;j++) {
+      const b=cards[j].prefix;
+      if(!labels[j] || !b || Math.abs(a.width-b.width)>3 || Math.abs(a.height-b.height)>2) continue;
+      // Allow one pixel of registration error between boxes.
+      const w=Math.min(a.width,b.width)-2, h=Math.min(a.height,b.height)-2;
+      if(w<18 || h<8) continue;
+      let similar=false;
+      for(let dy=-1;dy<=1 && !similar;dy++) for(let dx=-1;dx<=1;dx++) {
+        let diff=0;
+        for(let y=1;y<=h;y++) for(let x=1;x<=w;x++)
+          diff+=Math.abs(a.mask[y*a.width+x]-b.mask[(y+dy)*b.width+x+dx]);
+        if(diff<34*w*h) {similar=true;break;}
+      }
+      if(similar) counts.set(labels[j],(counts.get(labels[j])||0)+1);
+    }
+    const [winner,second]=[...counts].sort((a,b)=>b[1]-a[1]);
+    if(winner && winner[1]>=3 && winner[1]>=3*(second?.[1]||0) && winner[0]!==match[1]) {
+      card.alternate=card.lines.slice();
+      card.lines[1]=winner[0]+match[2];
+    }
+  });
+  cards.forEach(c=>delete c.prefix);
 }
 
 // Use the small line model only when both the geometry and the printed
@@ -141,11 +205,14 @@ function engine(m, model, reader) {
   if (api.Init('/','eng',1,'/settings')!==0) throw Error('Failed to start OCR');
   return function recognize(page, read=reader) {
     if (page.cards) {
-      const cards=readCards(page,recognize,2.5);
+      const cards=readCards(page,recognize,page.scale ? 1 : 2.5);
+      if(page.scale) checkPrefixes(cards);
       const compatible=readGrid(page,cards,read);
       // Retry only cards with a shifted layout or incomplete final line.
       const indices=cards.map((_,i)=>i).filter(i=>{
         const {lines,glyphs,deleted}=cards[i];
+        if(page.scale) return !deleted && (!/^[A-Z]{3}\d{7}$/.test(lines[1].replace(/\s/g,'')) ||
+          lines.length<6 || !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines.at(-1)));
         return !compatible || (!deleted && (!glyphs || lines.length!==6 ||
           !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines[5])));
       });
@@ -153,7 +220,7 @@ function engine(m, model, reader) {
       indices.forEach((index,i)=>{ cards[index].alternate=retry[i].lines; });
       let deletions=!!page.deletions;
       if (!deletions && page.cards[0].y>=20) {
-        const height=Math.min(180,page.cards[0].y-2);
+        const height=Math.round(Math.min(180,page.cards[0].y-2)*(page.scale||1));
         const heading=recognize({gray:page.gray.slice(0,height*page.width),
           width:page.width,height,packed:true}).map(w=>w[4]).join(' ');
         deletions=/list of deletions/i.test(heading);
@@ -202,7 +269,7 @@ else {
   self.onmessage=async ({data})=>{
     try {
       const run=await ready;
-      if(data.cards && !weights) {
+      if(data.cards && !data.scale && !weights) {
         weights=fetch('letters.bin').then(r=>{
           if (!r.ok) throw Error('Missing weights');
           return r.arrayBuffer();
