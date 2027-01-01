@@ -40,7 +40,7 @@ python -m uvicorn server:app --host 127.0.0.1 --port 8000      # or: python run_
 python main.py "path\to\roll.pdf" -o output\roll
 python main.py "path\to\folder" -o output\batch --fail-on-unverified
 
-# Human fix of one yellow cell in a finished run (same as the input box in the web UI)
+# Human fix of any cell in a finished run (same as Save in the web UI); --mark blank|unreadable is optional
 python main.py --edit output\roll PAGE CARD "Name" "TEST NAME"
 ```
 
@@ -54,8 +54,10 @@ After extraction and rescan, `src/engine/agent.py` re-reads everything that fail
 crashed pages, missing cards or serials, disagreeing or blank cells, text under the DELETED stamp, duplicate Voter IDs)
 with crops and image variants the extraction did not use. A value is accepted only when Tesseract and RapidOCR agree on
 the same new crop and image checks pass; at most 5 attempts per cell, 120 s in total. Everything else stays yellow with
-all readings. In the web UI each yellow cell has an input beside the card crop; **Save** records a human edit, runs the
-checks again and rewrites the same workbook. See [docs/REVERIFY_AGENT.md](docs/REVERIFY_AGENT.md).
+all readings. In the web UI each yellow cell has an input beside the card crop, and **Edit any row** opens any row;
+**Save** stores the edit in the job folder (`human_edits.json`), runs the checks again and rewrites the same workbook.
+Edits survive a server restart and later re-runs; if the workbook is open in Excel the edit is kept and the page offers
+**Retry**. See [docs/REVERIFY_AGENT.md](docs/REVERIFY_AGENT.md) and `PROJECT_KT.md` section 3 (v3.1.1).
 
 ## Booth 23 results with the agent (v3.1.0, i7-13700H, 8 workers)
 
