@@ -32,7 +32,17 @@ table.checks { width: 100%; border-collapse: collapse; font-size: 14px; }
 .fix { display: flex; flex-direction: column; gap: 6px; flex: 1; }
 .fix label { display: flex; flex-direction: column; gap: 2px; }
 .fix input { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
-.fix input.y { background: #fffbd1; }
+.fix input.y { background: #fff; flex: 1; }
+.fix .field.yellow input.y { background: #fffbd1; }
+.fix .pair { display: flex; gap: 6px; }
+.fix select { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.savestatus { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); }
+.savestatus.ok { color: var(--ok); border-color: var(--ok); background: #eef8f1; }
+.savestatus.warn { color: #7a5200; border-color: #d9a400; background: #fff8e1; }
+.savestatus.err { color: var(--bad); border-color: var(--bad); background: #fdeeee; }
+.savestatus button { margin-left: 8px; background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.search input { flex: 1; font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.search button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 button.save { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .msg.err { color: var(--bad); }
 .samples { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
