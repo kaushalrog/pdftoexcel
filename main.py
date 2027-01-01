@@ -48,6 +48,9 @@ def edit(args) -> None:
     from src.engine.human import apply_edits
 
     out_dir, page, card, column, value = args.edit
+    if not (Path(out_dir) / "run_log.json").exists():
+        console.print(f"[red]No finished run in {out_dir} (run_log.json missing)[/red]")
+        sys.exit(1)
     res = apply_edits(out_dir, [{"page": int(page), "card": int(card), "column": column, "value": value}], who="cli")
     if not res["ok"]:
         for e in res["errors"]:
