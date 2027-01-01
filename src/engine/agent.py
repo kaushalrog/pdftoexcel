@@ -913,7 +913,11 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
                 new_reads, name_v = f, None
             old_reads = [tuple(x) for x in r["cell"]["reads"]]
             rng = job.get("serial_range")
-            taken = set(job.get("taken_serials") or []) - {r["cell"]["old_value"]} if kind == "serial" else None
+            taken = None
+            if kind == "serial":
+                taken = set(job.get("taken_serials") or [])
+                if r["cell"]["old_resolved"]:
+                    taken.discard(r["cell"]["old_value"])   # re-reading a confirmed (repeated) serial
             v, why = decide(kind, new_reads, old_reads, r["cell"]["old_value"], r["cell"]["old_resolved"], name_v,
                             crops=crops, base_crops=base_crops, serial_range=tuple(rng) if rng else None,
                             taken_serials=taken)
