@@ -213,6 +213,7 @@ function engine(m, model, reader) {
         const {lines,glyphs,deleted}=cards[i];
         if(page.scale) return !deleted && (!/^[A-Z]{3}\d{7}$/.test(lines[1].replace(/\s/g,'')) ||
           lines.slice(2).some(line=>/[a-z]{3,}\.$|[!\]\[|_]/i.test(line)) ||
+          (/\bAge\s*:/i.test(lines.at(-1)) && !/\b\d{2,3}\b/.test(lines.at(-1))) ||
           lines.length<6 || !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines.at(-1)));
         return !compatible || (!deleted && (!glyphs || lines.length!==6 ||
           !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines[5])));
