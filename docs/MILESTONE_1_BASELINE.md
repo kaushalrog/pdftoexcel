@@ -32,6 +32,6 @@ Evaluated via `src/evaluation/metrics.py` against `data/ground_truth/hand_checke
 
 ### Key Baseline Gaps Identified for Milestones 2–5
 1. **Degraded 150 DPI Scan Confusion**: Character confusions like `6->4` and `B->8` in house numbers (`5-36/B -> 5-34/8`, `5-36/8`) passed both Tesseract variants and were auto-accepted (`3.51%` error rate in House No on the 60-card sample).
-2. **Spacing Around Single-Letter Initials**: Auto-accepted errors occurred when RapidOCR or Tesseract dropped space before/after single-letter initials (e.g., `GEETHA E -> GEETHAE`, `J SUDHAKAR -> JSUDHAKAR`).
+2. **Spacing Around Single-Letter Initials**: Auto-accepted errors occurred when RapidOCR or Tesseract dropped space before/after single-letter initials (e.g., `SITARA E -> SITARAE`, `J TESTKAR -> JTESTKAR`).
 3. **Full-Roll 150 DPI Serial Gaps**: While sampled pages reached 100% Serial No match, full-roll extraction on low-DPI compressed PDFs still leaves duplicate/skipped serials across dense middle pages.
 4. **Milestone 1 Test Verification**: `pytest -v` -> `33 passed in 9.10s`.
