@@ -70,6 +70,45 @@ class TestServerEndpoints(unittest.TestCase):
 
         self.assertIn("Booth 9 TEST_voters.xlsx", unquote(d.headers.get("content-disposition", "")))
 
+    def test_human_edit_endpoint_rewrites_and_updates_result(self):
+        import tempfile
+
+        from tests.test_agent import _good_cards
+        from tests.test_human_edit import _job, _yellow_name_cards
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            xlsx = _job(out, _yellow_name_cards())
+            server.jobs_db["edit1"] = {"job_id": "edit1", "filename": "t.pdf", "status": "completed", "progress": {},
+                                       "result": {}, "error": None, "output_dir": str(out), "output_file": str(xlsx)}
+            bad = self.client.post("/api/edit/edit1", json={"edits": [{"page": 3, "card": 1, "column": "Age", "value": "5"}]})
+            self.assertEqual(bad.status_code, 422)
+            self.assertIn("18 to 120", bad.json()["errors"][0]["error"])
+            ok = self.client.post("/api/edit/edit1", json={"edits": [{"page": 3, "card": 1, "column": "Name", "value": "TEST NAME"}]})
+            self.assertEqual(ok.status_code, 200)
+            res = ok.json()["result"]
+            self.assertEqual((res["verdict"], res["yellow_cells"], res["human_edits"]), ("VERIFIED", 0, 1))
+            self.assertEqual(self.client.get("/api/status/edit1").json()["result"]["verdict"], "VERIFIED")
+            self.assertEqual(self.client.post("/api/edit/edit1", json={}).status_code, 400)
+            del server.jobs_db["edit1"]
+
+    def test_unknown_layout_waits_for_approval(self):
+        def fake_run(pdf_path, out_dir, progress=None, approve_layout=False, **kw):
+            if not approve_layout:
+                return {"verdict": "STOPPED: unknown layout (approval needed)", "samples": []}
+            raise RuntimeError("approved run reached the engine")
+
+        with mock.patch.object(server, "run_single_pdf", side_effect=fake_run), \
+                mock.patch.object(server.threading, "Thread") as thread_cls:
+            thread_cls.side_effect = lambda target, args, daemon: mock.Mock(start=lambda: target(*args))
+            job_id = self.client.post("/api/convert", files={"file": ("x.pdf", b"%PDF-1.4", "application/pdf")}).json()["job_id"]
+            self.assertEqual(self.client.get(f"/api/status/{job_id}").json()["status"], "needs_approval")
+            self.assertEqual(self.client.get(f"/api/download/{job_id}").status_code, 400)
+            self.assertEqual(self.client.post(f"/api/approve/{job_id}").status_code, 200)
+        st = self.client.get(f"/api/status/{job_id}").json()
+        self.assertEqual(st["status"], "failed")          # the approved run went on to the (mocked) engine
+        self.assertIn("approved run", st["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
