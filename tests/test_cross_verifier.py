@@ -22,8 +22,8 @@ class TestCrossVerifier(unittest.TestCase):
     def test_validation_flags_all_required_rules(self):
         r_ok = VoterRecord(
             serial_number=1,
-            voter_id="WWB1222660",
-            name="VENKATESH G",
+            voter_id="ABC1234567",
+            name="TESTNAME G",
             father_name="GOPAL G",
             relationship_type=RelationshipEnum.FATHER,
             relative_name="GOPAL G",
