@@ -614,7 +614,7 @@ def derive_row(card: Dict[str, Any]) -> Dict[str, Any]:
     extraction, the re-verification agent and human edits):
     - Father Name only when the relation label says Father; Husband / Mother / Other go to Other Relation.
     - A cell is yellow when it is unresolved, or the relation label is unreadable, or a Father card has no name.
-    - A human edit wins over every read and is never yellow.
+    - A human edit wins over every read and is never yellow (unless the person marked the cell unreadable).
     The card's Status (and a Status flag, if any) is kept as it is.
     """
     cells = card["cells"]
@@ -653,6 +653,10 @@ def derive_row(card: Dict[str, Any]) -> Dict[str, Any]:
     if "Status" in old:
         unresolved["Status"] = old["Status"]
     for col, edit in (card.get("human_edits") or {}).items():
+        if edit.get("mark") == "unreadable":
+            # a person looked and could not read it either: stays yellow, the agent still never touches it
+            unresolved[col] = "Unreadable on the card (marked by a person)"
+            continue
         v[col] = edit["value"]
         unresolved.pop(col, None)
         if col in ("Father Name", "Other Relation"):
