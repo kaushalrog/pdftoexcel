@@ -176,7 +176,7 @@ class RapidRec:
         cfg["inter_op_num_threads"] = 1
         self._rec = TextRecognizer(cfg)
         # Keep PP-OCR's default 48x320 input. Shrinking the minimum width (tried: 48/96/160) is ~2x faster
-        # on short crops but the model then drops a trailing thin "I" ("TESTI" -> "JYOT", "DILLI" -> "DILL").
+        # on short crops but the model then drops a trailing thin "I" ("TESTI" -> "TEST", "DILLI" -> "DILL").
         self.calls = 0
         self.images = 0
 
