@@ -247,3 +247,102 @@ def test_cover_counts_recovered_from_new_crops():
     assert got["found"] and (got["start_serial"], got["end_serial"], got["net_total"]) == \
         (printed["start_serial"], printed["end_serial"], printed["net_total"])
     assert all(s.startswith("agent_") or s == "summary page agrees" for s in got["sources"])
+
+
+# ---------------------------------------------------------------------------------------------
+# Step 4: decision rules for re-read fields
+# ---------------------------------------------------------------------------------------------
+
+def test_decide_needs_both_engines_on_the_new_crop():
+    v, _ = A.decide("age", [("rapid_ag_pad", "45"), ("tess_ag_pad", "45")], [("tess", "46"), ("rapid", "48")])
+    assert v == "45"
+    v, why = A.decide("age", [("rapid_ag_pad", "45"), ("rapid_ag_zoom2", "45")], [])
+    assert v is None and "do not agree" in why                       # same engine twice is not enough
+    v, _ = A.decide("house", [("rapid_ag_pad", "1-45"), ("tess_ag_pad", "1-4S")], [])
+    assert v is None
+
+
+def test_decide_rejects_conflict_with_earlier_two_engine_read():
+    old = [("tess", "55"), ("rapid", "55")]
+    v, why = A.decide("age", [("rapid_ag_zoom2", "65"), ("tess_ag_zoom2", "65")], old)
+    assert v is None and "conflicts" in why
+
+
+def test_decide_never_replaces_a_confirmed_value():
+    v, why = A.decide("serial", [("rapid_ag_pad", "17"), ("tess_ag_pad", "17")], [], old_value="71", old_resolved=True)
+    assert v is None and "confirmed" in why
+    v, _ = A.decide("serial", [("rapid_ag_pad", "71"), ("tess_ag_pad", "71")], [], old_value="71", old_resolved=True)
+    assert v == "71"
+
+
+def test_decide_validates_and_classes_gender():
+    v, _ = A.decide("gender", [("rapid_ag_light", "Femaie"), ("tess_ag_light", "Female")], [])
+    assert v == "Female"
+    v, _ = A.decide("epic", [("rapid_ag_pad", "ABC123350"), ("tess_ag_pad", "ABC123350")], [])
+    assert v is None                                                   # agreed but invalid (9 chars)
+
+
+def _name_attempt(reads, img_reads):
+    from src.engine.card_reader import CardCell
+
+    c = CardCell("name")
+    for m, v in reads:
+        c.add(m, v)
+    c.img_reads = img_reads
+    return c
+
+
+def test_agent_name_needs_unanimous_letters():
+    ok = _name_attempt([("rapid_ag_pad_words", "SITARA E"), ("tess_ag_pad_words", "SITARA E"), ("rapid_ag_pad", "SITARAE")],
+                       [("rapid", "SITARA E", []), ("tess", "SITARA E", [])])
+    assert A._name_value(ok) == "SITARA E"
+    dropped = _name_attempt([("rapid_ag_zoom2", "test thenepall"), ("tess_ag_zoom2", "test thenepall"),
+                             ("tess_ag_zoom2_words", "test thenepalll")], [("rapid", "test thenepall", [])])
+    assert A._name_value(dropped) is None                              # one read has another letter
+
+
+def test_agent_name_rejects_a_disputed_space():
+    c = _name_attempt([("rapid_ag_pad_words", "XYZ.SAMPLANATESTY"), ("tess_ag_pad_words", "XYZ.SAMPLANATESTY")],
+                      [("rapid", "XYZ.SAMPLANATESTY", []), ("tess", "XYZ.SAMPLANATESTY", [])])
+    assert A._name_value(c, [("tess", "XYZ.SAMPLAN ATESTY")]) is None  # an earlier line read saw a space
+
+
+def test_agent_name_never_guesses_stroke_case():
+    c = _name_attempt([("rapid_ag_pad_words", "PI. SAMPLEENA"), ("tess_ag_pad_words", "Pl. SAMPLEENA")],
+                      [("rapid", "P|. SAMPLEENA", []), ("tess", "Pl. SAMPLEENA", [])])
+    assert A._name_value(c) is None
+
+
+def test_relation_label_without_colon():
+    assert A.relation_label_prefix("FathersNameTESTNAME") == "father"
+    assert A.relation_label_prefix("HusandsName TEST") == "husband"
+    assert A.relation_label_prefix("Name: TEST") == ""
+
+
+def test_methods_are_new_and_at_most_five_per_cause():
+    extraction_tags = {"tess", "rapid", "tess_alt", "tess_wl", "rapid_words", "tess_words", "rapid_words_x1",
+                       "tess_words_x4", "rapid_gamma", "tess_gamma", "rapid_clean", "tess_clean",
+                       "rapid_words_clean", "tess_words_clean", "rapid_x3", "tess_x4", "rapid_ageline", "tess_ageline"}
+    for cause, plan in A.METHOD_PLANS.items():
+        assert len(plan) <= A.MAX_ATTEMPTS and len(set(plan)) == len(plan)
+        assert all(m.startswith("ag_") and m not in extraction_tags for m in plan)
+
+
+def test_stamp_variants_remove_oblique_strokes_only():
+    import cv2
+    import numpy as np
+
+    from src.engine import ocr as O
+
+    O.set_scale(385)
+    img = np.full((60, 300), 255, np.uint8)
+    cv2.putText(img, "TEST 12", (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 0, 2)
+    stamped = img.copy()
+    cv2.line(stamped, (20, 58), (120, 0), 90, 2)                      # a long ~30 deg stroke
+    for name in A.STAMP_VARIANTS:
+        out = A.stamp_variant(stamped, name)
+        assert out.shape == img.shape
+        # most of the stroke is gone, the text keeps most of its ink
+        stroke = (stamped < 200) & (img >= 200)
+        assert (out[stroke] >= 200).mean() > 0.5, name
+        assert ((out < 200) & (img < 200)).sum() > 0.7 * (img < 200).sum(), name
