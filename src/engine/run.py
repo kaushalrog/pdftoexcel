@@ -94,6 +94,50 @@ def confirm_serials_by_sequence(cards: List[Dict[str, Any]]) -> int:
     return confirmed
 
 
+def row_level_flags(cards: List[Dict[str, Any]], rec: Dict[str, Any]) -> Dict[Tuple[int, str], str]:
+    """Yellow cells that come from comparing rows, not from a single card (never on human-edited cells)."""
+    extra: Dict[Tuple[int, str], str] = {}
+    rep = set(rec["repeated_serials"])
+    dup = set(rec["dup_epics"])
+    for c in cards:
+        edited = c.get("human_edits") or {}
+        s = c["values"]["Serial No"]
+        if s.isdigit() and int(s) in rep and "Serial No" not in edited:
+            extra[(id(c), "Serial No")] = f"Serial {s} appears more than once"
+        if c["values"]["Status"] == "Active" and c["values"]["Voter ID"] in dup and "Voter ID" not in edited:
+            extra[(id(c), "Voter ID")] = "Duplicate Voter ID among Active rows"
+    return extra
+
+
+def export_workbook(xlsx: Path, cards: List[Dict[str, Any]], rec: Dict[str, Any], cover: Optional[Dict[str, Any]],
+                    summary: Optional[Dict[str, Any]], meta: Dict[str, Any], max_rewrites: int = 2):
+    """
+    Write the workbook, reopen it and compare it with the extraction. If it differs, rewrite and verify again
+    (agent trigger "Excel differs after reopening"). Returns (written, reopen_check, rewrites_log).
+    """
+    rewrites: List[Dict[str, Any]] = []
+    extra = row_level_flags(cards, rec)
+    for attempt in range(max_rewrites + 1):
+        written = write_workbook(xlsx, cards, rec, cover, summary, extra, meta)
+        rec["_reopen_row"] = meta.get("reopen_check_row")
+        reopen = verify_written(xlsx, cards, rec)
+        if reopen["ok"]:
+            break
+        rewrites.append({"attempt": attempt + 1, "problems": reopen["problems"][:5]})
+    if not reopen["ok"]:
+        rec["verdict"] = "NOT VERIFIED"
+    return written, reopen, rewrites
+
+
+def agent_summary(agent_log: Dict[str, Any], cards: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if not agent_log:
+        return {}
+    return {"cleared": len(agent_log.get("updates", [])), "confirmed": len(agent_log.get("confirmed", [])),
+            "still_yellow": sum(len(c["unresolved"]) for c in cards),
+            "pages_replaced": len(agent_log.get("pages_replaced", [])), "elapsed_s": agent_log.get("elapsed_s", 0),
+            "time_limit_s": agent_log.get("time_limit_s", 0), "stopped": agent_log.get("stopped", "")}
+
+
 def _page_quality(r: Dict[str, Any]) -> Tuple[int, int]:
     """Higher is better: more cards, then fewer unresolved cells."""
     return (len(r.get("cards", [])), -sum(len(c["unresolved"]) for c in r.get("cards", [])))
@@ -189,31 +233,16 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         seq_confirmed = sum(1 for c in cards if c["cells"]["serial"].get("how", "").endswith("printed sequence"))
         rec = reconcile(cards, cover, summary)
 
-    # Document-level flags (yellow cells) that come from comparing rows, not from a single card
-    extra: Dict[Tuple[int, str], str] = {}
-    rep = set(rec["repeated_serials"])
-    dup = set(rec["dup_epics"])
-    for c in cards:
-        s = c["values"]["Serial No"]
-        if s.isdigit() and int(s) in rep:
-            extra[(id(c), "Serial No")] = f"Serial {s} appears more than once"
-        if c["values"]["Status"] == "Active" and c["values"]["Voter ID"] in dup:
-            extra[(id(c), "Voter ID")] = "Duplicate Voter ID among Active rows"
-
-    # ---- Stage 4: write the one workbook, reopen it and verify ------------------------------------
+    # ---- Stage 4: write the one workbook, reopen it and verify (rewrite if it differs) ----------------
     t0 = time.perf_counter()
     emit("WRITE", 92, "Writing workbook...")
     xlsx = out / output_name(pdf)
-    meta: Dict[str, Any] = {"pdf_name": pdf.name}
-    written = write_workbook(xlsx, cards, rec, cover, summary, extra, meta)
-    rec["_reopen_row"] = meta.get("reopen_check_row")
-    timings["write_excel"] = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    emit("VERIFY", 96, "Reopening workbook for reverse verification...")
-    reopen = verify_written(xlsx, cards, rec)
-    if not reopen["ok"]:
-        rec["verdict"] = "NOT VERIFIED"
-    timings["reverse_verify"] = time.perf_counter() - t0
+    meta: Dict[str, Any] = {"pdf_name": pdf.name, "agent": agent_summary(agent_log, cards),
+                            "suggestions": AG.deleted_readded_suggestions(cards)}
+    written, reopen, rewrites = export_workbook(xlsx, cards, rec, cover, summary, meta)
+    timings["write_excel_and_verify"] = time.perf_counter() - t0
+    if agent_log:
+        agent_log["excel_rewrites"] = rewrites
     timings["total"] = time.perf_counter() - t_all
 
     # Per-stage CPU seconds summed over pages (shows where worker time goes)
