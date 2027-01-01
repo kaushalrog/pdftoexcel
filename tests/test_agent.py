@@ -369,3 +369,42 @@ def test_excel_differs_is_rewritten_and_verified_again(monkeypatch, tmp_path):
     _, reopen, rewrites = R.export_workbook(tmp_path / "t_voters.xlsx", cards, rec, COVER, SUMMARY, {"pdf_name": "t.pdf"})
     assert reopen["ok"] and calls == {"write": 2, "verify": 2}
     assert rewrites == [{"attempt": 1, "problems": ["row 2 Name differs"]}]
+
+
+def _text_img(txt, w=260):
+    import cv2
+    import numpy as np
+
+    img = np.full((40, w), 255, np.uint8)
+    cv2.putText(img, txt, (6, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 0, 2)
+    return img
+
+
+def test_glyph_check_rejects_dropped_characters():
+    from src.engine import ocr as O
+
+    O.set_scale(385)
+    img = _text_img("4-23")
+    assert A.glyph_problem("house", "4", [img])            # both engines said "4": the image has 3 glyphs
+    assert A.glyph_problem("house", "4-23", [img]) == ""
+    O.set_scale(800)            # the synthetic font leaves 3 px between digits: at this scale that is a letter gap
+    assert A.glyph_problem("age", "3", [_text_img("39")])
+    assert A.glyph_problem("age", "39", [_text_img("39")]) == ""
+
+
+def test_house_ending_in_a_bare_bar_is_not_accepted():
+    import cv2
+
+    from src.engine import ocr as O
+
+    O.set_scale(385)
+    img = _text_img("5-78/")
+    cv2.line(img, (img.shape[1] - 150, 9), (img.shape[1] - 150, 31), 0, 2)   # a plain vertical bar after the slash
+    img = img[:, :img.shape[1] - 140]
+    assert "bare bar" in A.glyph_problem("house", "5-78/1", [img])
+
+
+def test_value_read_twice_before_blocks_a_different_agreement():
+    old = [("tess", "5-78/I"), ("tess_gamma", "5-78/I"), ("rapid", "5-78/1")]
+    v, why = A.decide("house", [("rapid_ag_pad", "5-78/1"), ("tess_ag_pad", "5-78/1")], old)
+    assert v is None and "read twice" in why
