@@ -109,21 +109,41 @@ def row_level_flags(cards: List[Dict[str, Any]], rec: Dict[str, Any]) -> Dict[Tu
     return extra
 
 
+class WorkbookLocked(RuntimeError):
+    """The workbook could not be replaced because another program (usually Microsoft Excel) has it open."""
+
+
 def export_workbook(xlsx: Path, cards: List[Dict[str, Any]], rec: Dict[str, Any], cover: Optional[Dict[str, Any]],
                     summary: Optional[Dict[str, Any]], meta: Dict[str, Any], max_rewrites: int = 2):
     """
-    Write the workbook, reopen it and compare it with the extraction. If it differs, rewrite and verify again
-    (agent trigger "Excel differs after reopening"). Returns (written, reopen_check, rewrites_log).
+    Write the workbook to a temporary file next to it, reopen it and compare it with the extraction (rewrite
+    and verify again if it differs: agent trigger "Excel differs after reopening"), then replace the real file.
+    A half-written workbook is never left behind. Raises WorkbookLocked if the file is open in another program.
+    Returns (written, reopen_check, rewrites_log).
     """
     rewrites: List[Dict[str, Any]] = []
     extra = row_level_flags(cards, rec)
-    for attempt in range(max_rewrites + 1):
-        written = write_workbook(xlsx, cards, rec, cover, summary, extra, meta)
-        rec["_reopen_row"] = meta.get("reopen_check_row")
-        reopen = verify_written(xlsx, cards, rec)
-        if reopen["ok"]:
-            break
-        rewrites.append({"attempt": attempt + 1, "problems": reopen["problems"][:5]})
+    tmp = xlsx.with_name(f"~saving_{xlsx.name}")
+    try:
+        for attempt in range(max_rewrites + 1):
+            written = write_workbook(tmp, cards, rec, cover, summary, extra, meta)
+            rec["_reopen_row"] = meta.get("reopen_check_row")
+            reopen = verify_written(tmp, cards, rec)
+            if reopen["ok"]:
+                break
+            rewrites.append({"attempt": attempt + 1, "problems": reopen["problems"][:5]})
+        try:
+            os.replace(tmp, xlsx)
+        except PermissionError as exc:
+            raise WorkbookLocked(
+                f"{xlsx.name} is open in another program (Microsoft Excel?), so it could not be rewritten. "
+                "Your edits are saved. Close the file and press Retry (or save again).") from exc
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
     if not reopen["ok"]:
         rec["verdict"] = "NOT VERIFIED"
     return written, reopen, rewrites
