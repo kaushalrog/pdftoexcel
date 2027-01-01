@@ -212,6 +212,7 @@ function engine(m, model, reader) {
       const indices=cards.map((_,i)=>i).filter(i=>{
         const {lines,glyphs,deleted}=cards[i];
         if(page.scale) return !deleted && (!/^[A-Z]{3}\d{7}$/.test(lines[1].replace(/\s/g,'')) ||
+          lines.slice(2).some(line=>/[a-z]{3,}\.$|[!\]\[|_]/i.test(line)) ||
           lines.length<6 || !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines.at(-1)));
         return !compatible || (!deleted && (!glyphs || lines.length!==6 ||
           !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines[5])));

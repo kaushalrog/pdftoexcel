@@ -181,6 +181,14 @@ def grid_rows(cards, deletions=False):
             if deletions:
                 rows.removals.append(row[:2])
             continue
+        # Suppress punctuation artifacts only when a second read agrees
+        # on the letters. Keep initials and confirmed punctuation intact.
+        for j in (2, 3):
+            if re.search(r'[A-Za-z]{3,}\.$', row[j]) and row[j][:-1] == alt[j]:
+                row[j] = alt[j]
+        for j in (2, 3, 4):
+            if re.sub(r'(?<=[A-Z])[!\]|]', 'I', row[j]) == alt[j]:
+                row[j] = alt[j]
         refine_fields(card, row, flags)
         rows.flags[id(row)] = flags
         rows.append(row)

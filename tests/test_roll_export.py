@@ -95,3 +95,14 @@ def test_relationship_words_in_names_and_wrapped_address():
     assert fields(lines[:-1])[4:] == ['20/2, FIRST STREET', '', '']
     lines[2:4] = ['Name : Fatima_ Ali', 'Husbands Name : Example']
     assert fields(lines)[2:4] == ['Fatima Ali', '']
+
+
+def test_second_read_confirms_punctuation_noise_but_preserves_initials():
+    from src.card_rows import grid_rows
+    lines = ['1', 'ABC1234567', 'Name : Test Case.', 'Father Name : Example A.',
+             'House Number : 36', 'Age : 34 Gender : Male']
+    alt = [*lines[:2], 'Name : Test Case', 'Father Name : Example A', *lines[4:]]
+    rows = grid_rows([dict(lines=lines, alternate=alt, deleted=False)])
+    assert rows[1][2:4] == ['Test Case', 'Example A.']
+    assert rows.flags[id(rows[1])] == {2, 3}
+    assert grid_rows([dict(lines=lines, deleted=False)])[1][2] == 'Test Case.'
