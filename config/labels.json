@@ -2,19 +2,100 @@
   "roll_language": "eng",
   "ocr_languages": "eng",
   "labels": {
-    "name": ["Name", "Elector's Name", "Electors Name", "Nama", "Namo", "Narna", "Nam e", "Na me"],
-    "father": ["Fathers Name", "Father's Name", "Father Name", "Fathers Narne", "Father's Narne", "Fatners Name", "Fathers Namo", "Father's Namo", "Fathers Nam e"],
-    "husband": ["Husbands Name", "Husband's Name", "Husband Name", "Husbands Narne", "Husbancis Name", "Husbands Namo", "Husbends Name", "Husban ds Name", "Husbands Nam e"],
-    "mother": ["Mothers Name", "Mother's Name", "Mother Name", "Mothers Narne", "Mother's Narne", "Mothers Namo", "Mothers Nam e"],
-    "other": ["Others", "Other's Name", "Others Name", "Other", "Guardian's Name", "Guardian Name"],
-    "house_no": ["House Number", "House Nurmber", "House Numbor", "House Nu mber", "House Num ber", "House Numbcr", "House Numb", "House No", "Hause Number", "Hause No", "Door No", "H No", "H.No", "HNO"],
-    "age": ["Age", "Ago", "Aga", "Agc"],
-    "gender": ["Gender", "Sex", "Gander", "Gendor", "Gondor", "Gencler"]
+    "name": [
+      "Name",
+      "Elector's Name",
+      "Electors Name",
+      "Nama",
+      "Namo",
+      "Narna",
+      "Nam e",
+      "Na me",
+      "Narne",
+      "Nane"
+    ],
+    "father": [
+      "Fathers Name",
+      "Father's Name",
+      "Father Name",
+      "Fathers Narne",
+      "Father's Narne",
+      "Fatners Name",
+      "Fathers Namo",
+      "Father's Namo",
+      "Fathers Nam e"
+    ],
+    "husband": [
+      "Husbands Name",
+      "Husband's Name",
+      "Husband Name",
+      "Husbands Narne",
+      "Husbancis Name",
+      "Husbands Namo",
+      "Husbends Name",
+      "Husban ds Name",
+      "Husbands Nam e"
+    ],
+    "mother": [
+      "Mothers Name",
+      "Mother's Name",
+      "Mother Name",
+      "Mothers Narne",
+      "Mother's Narne",
+      "Mothers Namo",
+      "Mothers Nam e"
+    ],
+    "other": [
+      "Others",
+      "Other's Name",
+      "Others Name",
+      "Other",
+      "Guardian's Name",
+      "Guardian Name"
+    ],
+    "house_no": [
+      "House Number",
+      "House Nurmber",
+      "House Numbor",
+      "House Nu mber",
+      "House Num ber",
+      "House Numbcr",
+      "House Numb",
+      "House No",
+      "Hause Number",
+      "Hause No",
+      "Door No",
+      "H No",
+      "H.No",
+      "HNO"
+    ],
+    "age": [
+      "Age",
+      "Ago",
+      "Aga",
+      "Agc",
+      "Aqe",
+      "Aqo"
+    ],
+    "gender": [
+      "Gender",
+      "Sex",
+      "Gander",
+      "Gendor",
+      "Gondor",
+      "Gencler"
+    ]
   },
   "known_genders": {
-    "Male": ["Male"],
-    "Female": ["Female"],
-    "Third Gender": ["Third Gender"]
+    "Male": [
+      "Male"
+    ],
+    "Female": [
+      "Female"
+    ],
+    "Third Gender": [
+      "Third Gender"
+    ]
   },
   "deletion_codes": {
     "E": "Expired",
