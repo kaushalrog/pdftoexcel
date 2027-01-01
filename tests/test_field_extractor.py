@@ -12,17 +12,17 @@ class TestFieldExtractor(unittest.TestCase):
 
     def test_father_name_filled_only_for_father_label(self):
         text_father = (
-            "Name : MERALA THIRUMALAIAH\n"
-            "Fathers Name: LATE MERALA\n"
-            "CHENGALRAYAMANDADI\n"
+            "Name : SAMPLE TESTAIAH\n"
+            "Fathers Name: LATE SAMPLE\n"
+            "TESTRAYAMANDADI\n"
             "House Number : 002-8/A\n"
             "Age : 59 Gender : Male"
         )
         res = self.extractor.parse_text_block(text_father)
-        self.assertEqual(res["name"], "MERALA THIRUMALAIAH")
+        self.assertEqual(res["name"], "SAMPLE TESTAIAH")
         self.assertEqual(res["relationship_type"], RelationshipEnum.FATHER)
-        self.assertEqual(res["relative_name"], "LATE MERALA CHENGALRAYAMANDADI")
-        self.assertEqual(res["father_name"], "LATE MERALA CHENGALRAYAMANDADI")
+        self.assertEqual(res["relative_name"], "LATE SAMPLE TESTRAYAMANDADI")
+        self.assertEqual(res["father_name"], "LATE SAMPLE TESTRAYAMANDADI")
         self.assertEqual(res["house_no"], "002-8/A")
         self.assertEqual(res["age"], 59)
         self.assertEqual(res["gender"], GenderEnum.MALE)
@@ -30,8 +30,8 @@ class TestFieldExtractor(unittest.TestCase):
     def test_husband_mother_other_leave_father_name_blank(self):
         for label, expected_rel in [
             ("Husbands Name: PAPAAIAH", RelationshipEnum.HUSBAND),
-            ("Mothers Name: S CHINNAPAPA", RelationshipEnum.MOTHER),
-            ("Others: P CHINNAYYA", RelationshipEnum.OTHER),
+            ("Mothers Name: S TESTAPAPA", RelationshipEnum.MOTHER),
+            ("Others: P TESTAYYA", RelationshipEnum.OTHER),
         ]:
             txt = f"Name : TEST VOTER\n{label}\nHouse Number : 1-3\nAge : 33 Gender : Female"
             res = self.extractor.parse_text_block(txt)
@@ -41,17 +41,17 @@ class TestFieldExtractor(unittest.TestCase):
 
     def test_wrapped_voter_name_and_wrapped_father_name(self):
         txt = (
-            "Name : JAGANNADHA NAIDU\n"
-            "NALLAPOTHU\n"
-            "Fathers Name: CHENGALRAYA NAIDU\n"
-            "NALLAPOTHU\n"
+            "Name : SAMPLEDHA NAIDU\n"
+            "TESTPOTHU\n"
+            "Fathers Name: TESTRAYA NAIDU\n"
+            "TESTPOTHU\n"
             "House Number : BLOCK04\n"
             "Age : 63 Gender : Male"
         )
         res = self.extractor.parse_text_block(txt)
-        self.assertEqual(res["name"], "JAGANNADHA NAIDU NALLAPOTHU")
-        self.assertEqual(res["father_name"], "CHENGALRAYA NAIDU NALLAPOTHU")
-        self.assertEqual(res["relative_name"], "CHENGALRAYA NAIDU NALLAPOTHU")
+        self.assertEqual(res["name"], "SAMPLEDHA NAIDU TESTPOTHU")
+        self.assertEqual(res["father_name"], "TESTRAYA NAIDU TESTPOTHU")
+        self.assertEqual(res["relative_name"], "TESTRAYA NAIDU TESTPOTHU")
         self.assertEqual(res["house_no"], "BLOCK04")
 
     def test_third_gender_and_unknown_gender(self):
