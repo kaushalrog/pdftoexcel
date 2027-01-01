@@ -29,3 +29,11 @@ table.checks { width: 100%; border-collapse: collapse; font-size: 14px; }
 .u { display: flex; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .u img { width: 360px; max-width: 45vw; border: 1px solid var(--line); border-radius: 4px; }
 .y { background: #ffff00; padding: 0 3px; }
+.fix { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.fix label { display: flex; flex-direction: column; gap: 2px; }
+.fix input { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.fix input.y { background: #fffbd1; }
+button.save { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+.msg.err { color: var(--bad); }
+.samples { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0; }
+.samples img { width: 220px; border: 1px solid var(--line); border-radius: 4px; }
