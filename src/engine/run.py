@@ -13,6 +13,7 @@ for _var in ("OMP_THREAD_LIMIT", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL
 
 import pymupdf
 
+from src.engine import agent as AG
 from src.engine.excel import verify_written, write_workbook
 from src.engine.reconcile import pages_to_rescan, reconcile
 from src.engine.worker import init_worker, process_page
@@ -87,7 +88,8 @@ def _page_quality(r: Dict[str, Any]) -> Tuple[int, int]:
 
 
 def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] = None,
-                   workers: Optional[int] = None, save_crops: bool = True) -> Dict[str, Any]:
+                   workers: Optional[int] = None, save_crops: bool = True,
+                   agent_seconds: Optional[float] = None, use_agent: bool = True) -> Dict[str, Any]:
     pdf = Path(pdf_path).resolve()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -150,6 +152,17 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         rec = reconcile(cards, cover, summary)
         timings["rescan"] = time.perf_counter() - t0
 
+    # ---- Stage 3: re-verification agent (rule-based; re-reads only what failed) ----------------------
+    agent_log: Dict[str, Any] = {}
+    if use_agent:
+        t0 = time.perf_counter()
+        emit("AGENT", 84, "Re-verification agent: re-reading unresolved cells...")
+        agent_log = AG.run_agent(str(pdf), page_res, cards, cover, summary, rec, str(out), workers, agent_seconds)
+        cards, cover, summary = assemble()
+        seq_confirmed += agent_log.get("serials_confirmed_by_sequence", 0)
+        rec = reconcile(cards, cover, summary)
+        timings["agent"] = time.perf_counter() - t0
+
     # Document-level flags (yellow cells) that come from comparing rows, not from a single card
     extra: Dict[Tuple[int, str], str] = {}
     rep = set(rec["repeated_serials"])
@@ -161,7 +174,7 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         if c["values"]["Status"] == "Active" and c["values"]["Voter ID"] in dup:
             extra[(id(c), "Voter ID")] = "Duplicate Voter ID among Active rows"
 
-    # ---- Stage 3: write the one workbook, reopen it and verify ------------------------------------
+    # ---- Stage 4: write the one workbook, reopen it and verify ------------------------------------
     t0 = time.perf_counter()
     emit("WRITE", 92, "Writing workbook...")
     xlsx = out / output_name(pdf)
@@ -210,12 +223,14 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         "timings_s": {k: round(v, 1) for k, v in timings.items()},
         "worker_cpu_s": {k: round(v, 1) for k, v in sorted(cpu.items(), key=lambda kv: -kv[1])},
         "reopen_check": reopen,
+        "agent": {k: v for k, v in agent_log.items() if k not in ("work_list", "updates", "attempts")},
     }
     log = {
         **summary_out,
         "checks": rec["checks"],
         "pages": [{k: v for k, v in page_res[p].items() if k != "cards"} for p in sorted(page_res)],
         "rescans": rescan_log,
+        "agent_log": agent_log,
         "unresolved": written["unresolved"],
         "cards": cards,
     }
