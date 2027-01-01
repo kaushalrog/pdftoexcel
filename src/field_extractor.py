@@ -38,10 +38,18 @@ class FieldExtractor:
                 rel_variants.append((rel_enum, v))
 
         self._rel_patterns: List[Tuple[RelationshipEnum, re.Pattern]] = []
+        # Broad separator set: used ONLY to recognise where a label ends when splitting lines.
         sep_chars = r"[:;\-\.=\#\"'“”‘’!\|\?>¢~+]"
+        # Separator consumed in front of a NAME value. It must never swallow '|', '!', '.', 'I' or 'l',
+        # because OCR renders a printed initial "I" / "I." as '|' or '!' (e.g. "Name : I.RAMESH" ->
+        # "Name :|.RAMESH"). Swallowing them silently deleted surname initials such as "PI.".
+        name_sep = r"(?:\s*[:;=>+~¢\-]){0,3}\s*"
+        # Numeric/closed-vocabulary fields (house, age, gender) may also see ':' misread as '.'.
+        field_sep = r"(?:\s*[:;=>+~¢\-\.]){0,3}\s*"
+        self._name_value_sep = name_sep
         for rel_enum, variant in sorted(rel_variants, key=lambda item: len(item[1]), reverse=True):
             pat = re.compile(
-                rf"^{re.escape(variant).replace(chr(92) + ' ', chr(92) + 's*')}\s*{sep_chars}*\s*(.*)$",
+                rf"^{re.escape(variant).replace(chr(92) + ' ', chr(92) + 's*')}{name_sep}(.*)$",
                 re.IGNORECASE,
             )
             self._rel_patterns.append((rel_enum, pat))
@@ -59,9 +67,9 @@ class FieldExtractor:
             re.IGNORECASE,
         )
 
-        self._name_re = re.compile(rf"^{name_alt}\s*{sep_chars}*\s*(.*)$", re.IGNORECASE)
-        self._house_re = re.compile(rf"^{house_alt}\s*{sep_chars}*\s*(.*)$", re.IGNORECASE)
-        self._age_re = re.compile(rf"^{age_alt}\s*{sep_chars}*\s*(.*)$", re.IGNORECASE)
+        self._name_re = re.compile(rf"^{name_alt}{name_sep}(.*)$", re.IGNORECASE)
+        self._house_re = re.compile(rf"^{house_alt}{field_sep}(.*)$", re.IGNORECASE)
+        self._age_re = re.compile(rf"^{age_alt}{field_sep}(.*)$", re.IGNORECASE)
         self._gender_re = re.compile(rf"^{gender_alt}\s*(?:{sep_chars}+|(?:\bt\b|\b2\b)(?=\s+(?:Male|Female|Third|M[ae][il]|F[eo]m)))?\s*(.*)$", re.IGNORECASE)
 
         self._gender_map: Dict[str, GenderEnum] = {}
