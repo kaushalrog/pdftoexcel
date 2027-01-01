@@ -8,15 +8,15 @@ def test_step4_vlm_keep_when_tiebreak_helps_with_zero_errors():
     def good_vlm(img, field_name, ocr_candidates):
         if field_name == "Gender" and "Male" in ocr_candidates:
             return "Male"
-        if field_name == "Voter ID" and "WWB1650860" in ocr_candidates:
-            return "WWB1650860"
+        if field_name == "Voter ID" and "ABC1122330" in ocr_candidates:
+            return "ABC1122330"
         # Adversarial hallucination NOT in OCR candidates -> must be blocked!
         return "INVENTED_VALUE"
 
     tools = CrossVerificationTools(vision_callable=good_vlm)
     cases = [
         {"column_name": "Gender", "truth": "Male", "ocr_candidates": ["Male", "Maile"]},
-        {"column_name": "Voter ID", "truth": "WWB1650860", "ocr_candidates": ["WWB1650860", "WW/B1650860"]},
+        {"column_name": "Voter ID", "truth": "ABC1122330", "ocr_candidates": ["ABC1122330", "AB/C1122330"]},
         {"column_name": "Name", "truth": "RAJU", "ocr_candidates": ["RAJU", "RAJI"]},
     ]
     res = evaluate_step4_vision_model(tools, cases)

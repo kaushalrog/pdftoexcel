@@ -30,7 +30,7 @@ FIXTURE = Path(__file__).resolve().parent.parent / "data" / "fixtures" / "Booth 
     ("Name : I.RAMESH", "I.RAMESH"),
     ("Name : PI. SUMATHI", "PI. SUMATHI"),
     ("Name: !.NARESH", "!.NARESH"),
-    ("Name :- LAVANYA VEMPATI", "LAVANYA VEMPATI"),
+    ("Name :- ANITA SAMPLE", "ANITA SAMPLE"),
 ])
 def test_label_separator_never_swallows_initials(line, expected):
     assert FieldExtractor().parse_text_block(line)["name"] == expected
@@ -47,9 +47,9 @@ def test_father_label_keeps_initial():
 # ---------------------------------------------------------------------------------------------
 
 def test_join_words_spacing_rules():
-    assert CR.join_words(["GEETHA", "E"], [3])[0] == "GEETHA E"        # 3 px letter-letter gap is a space
-    assert CR.join_words(["E.", "JYOTI"], [1])[0] == "E.JYOTI"         # dot then no gap
-    assert CR.join_words(["I.", "HEMADRI"], [4])[0] == "I. HEMADRI"    # dot then a clear gap
+    assert CR.join_words(["SITARA", "E"], [3])[0] == "SITARA E"        # 3 px letter-letter gap is a space
+    assert CR.join_words(["E.", "TESTI"], [1])[0] == "E.TESTI"         # dot then no gap
+    assert CR.join_words(["I.", "SAMPLERI"], [4])[0] == "I. SAMPLERI"    # dot then a clear gap
     txt, amb = CR.join_words(["PI.", "SUB"], [3])                       # dot then 3 px: ambiguous
     assert txt == "PI. SUB" and amb == [3]
 
@@ -75,15 +75,15 @@ def test_split_words_gaps_and_dots():
     line = _glyph_line([("g", 5), ("s", 1), ("g", 5), ("s", 4), ("g", 5)])
     words = O.split_words(line)
     assert len(words) == 2 and O.word_gaps(words) == [4]
-    # a dot is read with the word before it; the gap before the dot is kept ("E.JYOTI" 3|1 vs "R .RAMURTHI" 5|1)
+    # a dot is read with the word before it; the gap before the dot is kept ("E.TESTI" 3|1 vs "R .TESTMURTI" 5|1)
     line = _glyph_line([("g", 5), ("s", 3), (".",), ("s", 1), ("g", 5), ("s", 1), ("g", 5)])
     words = O.split_words(line)
     assert len(words) == 2 and O.word_gaps(words) == [1] and O.LAST_PREDOT[0] == 3
     line = _glyph_line([("g", 5), ("s", 5), (".",), ("s", 1), ("g", 5), ("s", 1), ("g", 5)])
     words = O.split_words(line)
     assert O.word_gaps(words) == [1] and O.LAST_PREDOT[0] == 5
-    assert CR.join_words(["R", ".", "RAMURTHI"], [5, 1])[0] == "R .RAMURTHI"
-    assert CR.join_words(["E.", "JYOTI"], [1])[0] == "E.JYOTI"
+    assert CR.join_words(["R", ".", "TESTMURTI"], [5, 1])[0] == "R .TESTMURTI"
+    assert CR.join_words(["E.", "TESTI"], [1])[0] == "E.TESTI"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -91,13 +91,13 @@ def test_split_words_gaps_and_dots():
 # ---------------------------------------------------------------------------------------------
 
 def test_consensus_requires_both_engines():
-    assert CR.consensus("epic", [("tess", "WWB0851550"), ("rapid", "WWB0851550")]) == "WWB0851550"
+    assert CR.consensus("epic", [("tess", "ABC1233550"), ("rapid", "ABC1233550")]) == "ABC1233550"
     # same engine twice is not enough
     assert CR.consensus("age", [("rapid", "65"), ("rapid_gamma", "65")]) is None
     # two values each backed by both engines -> ambiguous
     assert CR.consensus("age", [("tess", "55"), ("rapid", "55"), ("tess_gamma", "65"), ("rapid_gamma", "65")]) is None
     # invalid values never win
-    assert CR.consensus("epic", [("tess", "WWB085150"), ("rapid", "WWB085150")]) is None
+    assert CR.consensus("epic", [("tess", "ABC123350"), ("rapid", "ABC123350")]) is None
 
 
 def test_age_compatible_corroboration():
@@ -115,8 +115,8 @@ def test_gender_closed_vocabulary():
 
 def test_stroke_letters_and_case():
     assert CR.merge_letters("DILL!", "DILLI") == "DILLI"
-    m = CR.merge_letters("Pl.PRAVEENA", "PI.PRAVEENA")
-    assert CR._settle_stroke_case(m) == "PI.PRAVEENA"
+    m = CR.merge_letters("Pl.SAMPLEENA", "PI.SAMPLEENA")
+    assert CR._settle_stroke_case(m) == "PI.SAMPLEENA"
     assert CR._settle_stroke_case(CR.merge_letters("Dilli", "DiIli")) is None  # mixed case: no decision
     assert CR.merge_letters("1.", "|.") is None  # no read produced a letter
 
@@ -130,20 +130,20 @@ def _name_cell(reads, img_reads=()):
 
 
 def test_name_consensus_uses_image_spacing_and_other_engine_letters():
-    cell = _name_cell([("tess", "GEETHAE"), ("rapid_words", "GEETHA E")], [("rapid", "GEETHA E", [])])
-    assert cell.settle() and cell.value == "GEETHA E"
-    cell = _name_cell([("tess", "Pl. PRAVEENA"), ("rapid_words", "PI. PRAVEENA")], [("rapid", "PI. PRAVEENA", [])])
-    assert cell.settle() and cell.value == "PI. PRAVEENA"
+    cell = _name_cell([("tess", "SITARAE"), ("rapid_words", "SITARA E")], [("rapid", "SITARA E", [])])
+    assert cell.settle() and cell.value == "SITARA E"
+    cell = _name_cell([("tess", "Pl. SAMPLEENA"), ("rapid_words", "PI. SAMPLEENA")], [("rapid", "PI. SAMPLEENA", [])])
+    assert cell.settle() and cell.value == "PI. SAMPLEENA"
     # two Tesseract reads agreeing on a dropped space is not accepted
-    cell = _name_cell([("tess", "LAVANYAVEMPATI"), ("tess_words", "LAVANYAVEMPATI")])
+    cell = _name_cell([("tess", "ANITASAMPLE"), ("tess_words", "ANITASAMPLE")])
     assert not cell.settle()
 
 
 def test_single_read_only_when_clean():
-    cell = _name_cell([("tess", "RAMESH NAIDU")])
+    cell = _name_cell([("tess", "RAVI KUMAR")])
     cell.single_ok = True
     assert cell.settle() and cell.how == "single clean read"
-    cell = _name_cell([("tess", "RAMESH NAIDU")])
+    cell = _name_cell([("tess", "RAVI KUMAR")])
     cell.single_ok, cell.forced = True, True  # deleted / stamped card: needs two reads
     assert not cell.settle()
 

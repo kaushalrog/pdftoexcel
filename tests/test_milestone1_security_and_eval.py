@@ -16,18 +16,18 @@ def test_pii_redaction_filter_scrubs_epics_names_and_labels(caplog):
     logger = logging.getLogger("test.pii")
     logger.addFilter(flt)
     with caplog.at_level(logging.INFO, logger="test.pii"):
-        logger.info("Processing job=abc123 page=3 card=14 Name: RAMESH NAIDU Voter ID: WWB0143784 House Number: 4-78")
+        logger.info("Processing job=abc123 page=3 card=14 Name: RAVI KUMAR Voter ID: ABC0000042 House Number: 4-78")
     msg = caplog.records[-1].getMessage()
-    assert "RAMESH NAIDU" not in msg
-    assert "WWB0143784" not in msg
+    assert "RAVI KUMAR" not in msg
+    assert "ABC0000042" not in msg
     assert "4-78" not in msg
     assert "job=abc123 page=3 card=14" in msg
 
 
 def test_redact_pii_preserves_counts_and_removes_dict_fields():
-    raw = "{'voter_id': 'HSW2049013', 'name': 'TEST VOTER', 'page_no': 3, 'card_count': 30}"
+    raw = "{'voter_id': 'XYZ7654321', 'name': 'TEST VOTER', 'page_no': 3, 'card_count': 30}"
     cleaned = redact_pii(raw)
-    assert "HSW2049013" not in cleaned
+    assert "XYZ7654321" not in cleaned
     assert "TEST VOTER" not in cleaned
     assert "'card_count': 30" in cleaned
 
@@ -41,7 +41,7 @@ def test_gitignore_blocks_sensitive_artifacts():
 
 def test_cer_wer_and_column_evaluation():
     assert char_error_rate("ABC", "ABC") == 0.0
-    assert word_error_rate("K RAJINI", "K RAJINI") == 0.0
+    assert word_error_rate("K TESTINI", "K TESTINI") == 0.0
     assert round(char_error_rate("WWBO123", "WWB0123"), 4) == round(1 / 7, 4)
 
     gt = [

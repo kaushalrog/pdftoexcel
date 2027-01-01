@@ -4,7 +4,7 @@ import logging
 import re
 from typing import Any
 
-# Matches Indian Voter ID / EPIC shapes like WWB1234567, HSW2049013, ABC/1234567
+# Matches Indian Voter ID / EPIC shapes like WWB1234567, XYZ7654321, ABC/1234567
 _EPIC_RE = re.compile(r"\b[A-Z]{2,4}/?[0-9]{6,9}\b")
 # Matches labelled personal fields in raw OCR or debug text
 _LABEL_PII_RE = re.compile(

@@ -24,7 +24,7 @@ from src.models import RelationshipEnum
 from src.voter_card_detector import CardCropResult, VoterCardDetector
 
 # Opt-in: cross-check EVERY name with RapidOCR instead of only failed / low-confidence ones (catches confident
-# single-engine misreads such as "VENKATADAI" for "VENKATADRI", at extra RapidOCR time).
+# single-engine misreads such as "SAMPLEDAI" for "SAMPLEDRI", at extra RapidOCR time).
 CROSSCHECK_ALL_NAMES = os.getenv("CROSSCHECK_ALL_NAMES", "0").lower() in ("1", "true", "yes")
 CONF_MIN = 80.0          # Tesseract word confidence needed to accept a single free-text read
 DIGIT_STRETCH = 1.6     # see RapidRec.rec: dense digit strings need horizontal room for doubled digits
@@ -454,7 +454,7 @@ def letters_match(tess_letters: str, other_letters: str) -> bool:
 
 
 def _space_positions(v: str) -> List[int]:
-    """Letter index before which each space occurs ("GEETHA E" -> [6])."""
+    """Letter index before which each space occurs ("SITARA E" -> [6])."""
     out, n = [], 0
     for ch in v:
         if ch == " ":
@@ -529,7 +529,7 @@ class CardCell:
                     continue
                 letters_out = merged
                 sp = set(_space_positions(img_text))
-                # another read has a space where the image shows no split ("SEE.KRISHAN AREDDY" with a tight
+                # another read has a space where the image shows no split ("XYZ.SAMPLAN ATESTY" with a tight
                 # "N A" gap): the spacing is ambiguous, do not accept
                 if not set(_space_positions(v)).issubset(sp | set(amb)):
                     continue
@@ -608,7 +608,7 @@ class CardCell:
 def join_words(words: List[str], gaps: List[int]) -> Tuple[str, List[int]]:
     """
     Join word reads using the measured gap before each word (Booth 23, threshold 190):
-    >= 4 px -> space; 3 px -> space, except before a word starting with "." ("I|.RAJANI" is "I.RAJANI");
+    >= 4 px -> space; 3 px -> space, except before a word starting with "." ("I|.TESTANI" is "I.TESTANI");
     3 px after a word ending in "." is ambiguous (returned in the ambiguous list, spaced by default).
     Returns (text, ambiguous letter positions).
     """
@@ -621,7 +621,7 @@ def join_words(words: List[str], gaps: List[int]) -> Tuple[str, List[int]]:
         if g >= O.sure_gap():
             out += " " + w
         elif g <= 2 or w.startswith("."):
-            out += w            # only happens right after a dot: "E." + "JYOTI" -> "E.JYOTI"
+            out += w            # only happens right after a dot: "E." + "TESTI" -> "E.TESTI"
         elif prev.endswith("."):
             amb.append(n)       # dot then a 3 px gap: ambiguous, settled by a Tesseract line read
             out += " " + w
@@ -691,13 +691,13 @@ def read_words(cells: List["CardCell"], crops_of: Callable[["CardCell"], List[np
             fixed.append(t)
         texts = fixed
     # The image shows a dot at the end of a word ("P.", "KAY.") but the read has none: both engines sometimes
-    # drop it ("P.VENKATESHULU" -> "P VENKATESHULU"). Such a read is incomplete and must not count.
+    # drop it ("P.SAMPLESHULU" -> "P SAMPLESHULU"). Such a read is incomplete and must not count.
     checked = []
     for img, t in zip(jobs, texts):
         d_start, d_end = O.dot_flags(img)
         if t and ((d_end and not t.endswith((".", ","))) or (d_start and not t.startswith((".", ",")))):
             t = ""
-        # more separate glyphs in the image than letters in the read = a dropped letter ("BRAMHANAPALL" for
+        # more separate glyphs in the image than letters in the read = a dropped letter ("EXAMPLEPALL" for
         # "...PALLI"); touching letters can only lower the glyph count, so this never rejects a complete read
         if t and O.glyph_count(img) > len([ch for ch in t if ch not in ".,"]):
             t = ""
@@ -708,7 +708,7 @@ def read_words(cells: List["CardCell"], crops_of: Callable[["CardCell"], List[np
         if not ws or any(not w for w in ws):
             cell.add(method, "")  # a word the engine could not read empties the whole read
             continue
-        # a dot preceded by a word-sized gap is its own token ("R .RAMURTHI", "REDDY .P")
+        # a dot preceded by a word-sized gap is its own token ("R .TESTMURTI", "TESTY .P")
         ws2: List[str] = []
         gaps2: List[int] = []
         for j, w in enumerate(ws):
@@ -754,7 +754,7 @@ class PageCardReader:
         left = max(0, int(x0) - 2)
         # Start right after the label's colon as seen in the IMAGE (OCR often misreads or fuses it)
         # (nearest colon to the LEFT of the OCR'd start: Tesseract's word box can begin a glyph late, e.g. the box
-        # of "MSOMSEKHAR" started at the S, which hid the space after "M")
+        # of "MSAMPLEKAR" started at the S, which hid the space after "M")
         colons = O.find_colons(det[y0:y1, :])
         near = [cx for cx in colons if cx[1] <= x0 + O.px(10) and (x0 - cx[1]) <= O.px(60)]
         if near:

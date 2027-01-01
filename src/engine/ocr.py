@@ -176,7 +176,7 @@ class RapidRec:
         cfg["inter_op_num_threads"] = 1
         self._rec = TextRecognizer(cfg)
         # Keep PP-OCR's default 48x320 input. Shrinking the minimum width (tried: 48/96/160) is ~2x faster
-        # on short crops but the model then drops a trailing thin "I" ("JYOTI" -> "JYOT", "DILLI" -> "DILL").
+        # on short crops but the model then drops a trailing thin "I" ("TESTI" -> "JYOT", "DILLI" -> "DILL").
         self.calls = 0
         self.images = 0
 
@@ -185,7 +185,7 @@ class RapidRec:
         Recognise each (grayscale) crop as a single text line. Returns (text, conf 0-100).
 
         `xstretch` widens the crop before recognition. PP-OCR is a CTC model: when characters are packed
-        densely it collapses doubled characters ("WWB0851550" -> "WWB085150"). On Booth 23 Voter IDs,
+        densely it collapses doubled characters ("ABC1233550" -> "ABC123350"). On Booth 23 Voter IDs,
         agreement with Tesseract went 17/30 (x1.0) -> 28/30 (x1.6); words are best at x1.0-1.3
         (x1.6 drops a trailing thin "I").
         """
@@ -243,7 +243,7 @@ def split_words(gray: np.ndarray, min_gap: Optional[int] = None, thr: int = WORD
     At native ~150 DPI the inter-letter gap is 0-2 px and a word space is 3-6 px.
 
     Dots are handled separately: a small baseline blob ("." or ",") always belongs to the glyph before it
-    ("E." / "PI."), so the gap that decides a space is the one AFTER the dot ("E.JYOTI" vs "I. HEMADRI").
+    ("E." / "PI."), so the gap that decides a space is the one AFTER the dot ("E.TESTI" vs "I. SAMPLERI").
     """
     if min_gap is None:
         min_gap = px(WORD_GAP_MIN)
@@ -300,8 +300,8 @@ def split_words(gray: np.ndarray, min_gap: Optional[int] = None, thr: int = WORD
         if nxt is not None and dx1 > nxt:
             continue
         # The dot is read as part of the word before it (RapidOCR reads "R." / "P." well but not a leading
-        # ".RAMURTHI"); the gap between that word's last letter and the dot is remembered, because "R .RAMURTHI"
-        # (5 px before the dot, 1 px after) differs from "P.CHENGAIAH" (2 px before, 1 px after).
+        # ".TESTMURTI"); the gap between that word's last letter and the dot is remembered, because "R .TESTMURTI"
+        # (5 px before the dot, 1 px after) differs from "P.SAMPLAIAH" (2 px before, 1 px after).
         predot[i] = max(0, dx0 - words[i][1])
         words[i][1] = max(words[i][1], dx1)
     LAST_PREDOT[:] = predot
