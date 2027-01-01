@@ -416,3 +416,12 @@ def test_serial_outside_printed_range_is_not_a_valid_read():
     assert v == "513"
     v, _ = A.decide("serial", [("rapid_ag_psm7", "913"), ("tess_ag_psm7", "913")], [], serial_range=(1, 640))
     assert v is None
+
+
+def test_house_value_missing_a_visible_hyphen_is_rejected():
+    from src.engine import ocr as O
+
+    O.set_scale(385)
+    img = _text_img("5-2")
+    assert "hyphen" in A.glyph_problem("house", "52", [img])
+    assert A.glyph_problem("house", "5-2", [img]) == ""
