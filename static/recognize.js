@@ -219,6 +219,7 @@ function engine(m, model, reader) {
       });
       const retry=readCards({...page,cards:indices.map(i=>page.cards[i])},recognize,2);
       indices.forEach((index,i)=>{ cards[index].alternate=retry[i].lines; });
+      checkRollPixels(page,cards);
       let deletions=!!page.deletions;
       if (!deletions && page.cards[0].y>=20) {
         const height=Math.round(Math.min(180,page.cards[0].y-2)*(page.scale||1));
@@ -260,9 +261,12 @@ function engine(m, model, reader) {
     return words;
   };
 }
-if (typeof module !== 'undefined') module.exports=engine;
+if (typeof module !== 'undefined') {
+  var checkRollPixels=require('./roll-pixels.js');
+  module.exports=engine;
+}
 else {
-  importScripts('engines/tesseract-core-simd-lstm.js');
+  importScripts('engines/tesseract-core-simd-lstm.js','roll-pixels.js');
   const ready=Promise.all([TesseractCore({locateFile:name=>'engines/'+name}),
     fetch('engines/eng.traineddata').then(r=>r.arrayBuffer())])
     .then(([core,data])=>engine(core,new Uint8Array(data)));
