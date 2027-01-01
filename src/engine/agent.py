@@ -689,6 +689,8 @@ def _name_value(cell, old_reads: Optional[List[Tuple[str, str]]] = None) -> Opti
         if x and CR.is_valid(cell.kind, x) and x.replace(" ", "") != letters:
             return None
     for m, x in list(cell.reads) + list(old_reads or []):
+        if x and x.replace(" ", "").lower() == letters.lower() and x.replace(" ", "") != letters:
+            return None        # a read with the same letters in another case ("MuniKannaiah" vs "Munikannaiah")
         if not x or x.replace(" ", "") != letters:
             continue
         if not set(CR._space_positions(x)) <= set(sp):
@@ -922,6 +924,8 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
                             crops=crops, base_crops=base_crops, serial_range=tuple(rng) if rng else None,
                             taken_serials=taken)
             r["attempts"].append({"method": m, "reads": [list(x) for x in new_reads], "result": ("accepted" if v else "rejected") + ": " + why})
+            # this attempt's reads count as earlier reads for the next attempt of the same cell
+            r["cell"]["reads"] = list(r["cell"]["reads"]) + [list(x) for x in new_reads]
             if v:
                 r["value"], r["method"] = v, m
                 r["crop"] = _save_crop(crop_dir, page, r["ci"], kind, m, crops)
