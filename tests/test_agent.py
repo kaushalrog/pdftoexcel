@@ -150,3 +150,100 @@ def test_deleted_then_readded_is_only_a_suggestion():
     sug = A.deleted_readded_suggestions(cards)
     assert len(sug) == 1 and sug[0]["deleted_serial"] == "6" and sug[0]["active_serial"] == "5"
     assert [c["values"] for c in cards] == before      # nothing copied
+
+
+# ---------------------------------------------------------------------------------------------
+# Step 3: page, card, serial and count recovery
+# ---------------------------------------------------------------------------------------------
+
+def test_crashed_page_is_recorded_not_fatal(monkeypatch):
+    from src.engine import run as R
+
+    def boom(pdf, idx, crops, mode):
+        if idx == 1:
+            raise RuntimeError("worker died")
+        return {"page": idx + 1, "page_type": "VOTER_GRID", "cards": [], "card_count": 0}
+
+    monkeypatch.setattr(R, "process_page", boom)
+    monkeypatch.setattr(R, "init_worker", lambda: None)
+    res = R._run_pages("x.pdf", [1, 2, 3], None, "normal", 1, lambda r: None)
+    assert res[2]["page_type"] == "ERROR" and "worker died" in res[2]["error"]
+    assert res[1]["page_type"] == res[3]["page_type"] == "VOTER_GRID"
+
+
+def test_crashed_page_retried_alone_and_used(monkeypatch):
+    cards = _good_cards()
+    page_res = _doc(cards)
+    page_res[4] = {"page": 4, "page_type": "ERROR", "cards": [], "error": "RuntimeError: boom"}
+    retried = []
+
+    def alone(pdf, page, crops, mode, timeout):
+        retried.append((page, mode))
+        return {"page": page, "page_type": "VOTER_GRID", "cards": [], "mode": mode}
+
+    monkeypatch.setattr(A, "_process_alone", alone)
+    tasks = [A.Task("worker_crashed", "page", page=4)]
+    log = {"pages_replaced": []}
+    A.recover_pages("x.pdf", page_res, COVER, tasks, None, 2, 1e18, log)
+    assert retried == [(4, "normal")]
+    assert page_res[4]["page_type"] == "VOTER_GRID" and log["pages_replaced"][0]["page"] == 4
+
+
+def test_page_reread_kept_only_when_better():
+    cards = [_card(1, idx=1), _card(2, idx=2), _card(4, idx=3)]     # serial 3 missing on page 3
+    cover = dict(COVER, end_serial=4, net_total=3, male=2, female=1)
+    page_res = _doc(cards)
+    better = {"page": 3, "page_type": "VOTER_GRID", "cards": [_card(1, idx=1), _card(2, idx=2), _card(3, idx=3), _card(4, idx=4)]}
+    ok, note = A._try_page(page_res, cover, 3, better, "fewer_cards")
+    assert ok and "serial problems 1 -> 0" in note
+    worse = {"page": 3, "page_type": "VOTER_GRID", "cards": [_card(1, idx=1), _card(1, idx=2), _card(4, idx=3), _card(5, idx=4)]}
+    ok, _ = A._try_page(page_res, cover, 3, worse, "fewer_cards")
+    assert not ok
+
+
+def test_unknown_page_kept_when_reclassified():
+    page_res = _doc(_good_cards(), {7: "UNKNOWN"})
+    ok, note = A._try_page(page_res, COVER, 7, {"page": 7, "page_type": "SUMMARY", "cards": []}, "unknown_page")
+    assert ok and "UNKNOWN -> SUMMARY" in note
+    ok, _ = A._try_page(page_res, COVER, 7, {"page": 7, "page_type": "UNKNOWN", "cards": []}, "unknown_page")
+    assert not ok
+
+
+def test_unknown_layout_stops_with_samples(monkeypatch, tmp_path):
+    monkeypatch.setattr(A, "save_layout_samples", lambda pdf, out: [str(tmp_path / "page_01.png")])
+    page_res = {1: {"page": 1, "page_type": "UNKNOWN", "cards": []}}
+    log = A.run_agent("x.pdf", page_res, [], {"found": False}, None, reconcile([], None, None), str(tmp_path), 1, 5)
+    assert log["stopped"] == "unknown_layout" and log["samples"]
+    log = A.run_agent("x.pdf", page_res, [], {"found": False}, None, reconcile([], None, None), str(tmp_path), 1, 5,
+                      approve_layout=True)
+    assert log["stopped"] != "unknown_layout"
+
+
+def test_time_limit_is_configurable(monkeypatch):
+    assert A.time_limit_s() == 120.0
+    monkeypatch.setenv("PDF2XL_AGENT_SECONDS", "45")
+    assert A.time_limit_s() == 45.0
+    assert A.time_limit_s(10) == 10.0
+
+
+def test_cover_counts_recovered_from_new_crops():
+    import pytest
+    from pathlib import Path
+
+    pdf = Path(__file__).resolve().parent.parent / "data" / "fixtures" / "Booth 23 KAVURUVARIPALLE.pdf"
+    if not pdf.exists():
+        pytest.skip("local fixture not present")
+    import pymupdf
+    from src.engine.cover import parse_cover_counts
+    from src.engine.pages import deskew_gray, load_page_gray
+
+    with pymupdf.open(str(pdf)) as doc:
+        g, _ = deskew_gray(load_page_gray(doc, 0)[0])
+    printed = parse_cover_counts(g)                     # what extraction reads; never hardcoded here
+    page_res = {1: {"page": 1, "page_type": "COVER", "cards": [], "cover": {"found": False, "note": "simulated"}}}
+    log = {"counts": []}
+    A.recover_counts(str(pdf), page_res, [A.Task("counts_unreadable", "doc")], log)
+    got = page_res[1]["cover"]
+    assert got["found"] and (got["start_serial"], got["end_serial"], got["net_total"]) == \
+        (printed["start_serial"], printed["end_serial"], printed["net_total"])
+    assert all(s.startswith("agent_") or s == "summary page agrees" for s in got["sources"])
