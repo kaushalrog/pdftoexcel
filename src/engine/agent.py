@@ -684,8 +684,15 @@ def _name_value(cell, old_reads: Optional[List[Tuple[str, str]]] = None) -> Opti
     for _, x in cell.reads:
         if x and CR.is_valid(cell.kind, x) and x.replace(" ", "") != letters:
             return None
-    for _, x in list(cell.reads) + list(old_reads or []):
-        if x and x.replace(" ", "") == letters and not set(CR._space_positions(x)) <= set(sp):
+    for m, x in list(cell.reads) + list(old_reads or []):
+        if not x or x.replace(" ", "") != letters:
+            continue
+        if not set(CR._space_positions(x)) <= set(sp):
+            return None
+        # a Tesseract line read with the same letters must have exactly this spacing (hand check: word reads put a
+        # space after a split-off dot, "Y . NAME", where every line read and the card show "Y .NAME"); RapidOCR
+        # line reads are exempt because they routinely drop spaces
+        if _family(m) == "tess" and "words" not in m and CR._space_positions(x) != sp:
             return None
     for fam, img_text, amb in cell.img_reads:
         if CR.merge_letters(v.replace(" ", ""), img_text.replace(" ", "").replace("|", "I")) is not None \
