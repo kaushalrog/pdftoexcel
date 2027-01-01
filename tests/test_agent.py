@@ -432,3 +432,11 @@ def test_agent_name_spacing_must_match_tesseract_line_reads():
                        ("tess_ag_light", "Y .TESTNAME")],
                       [("rapid", "Y . TESTNAME", []), ("tess", "Y . TESTNAME", [])])
     assert A._name_value(c) is None
+
+
+def test_serial_confirmed_on_another_card_is_not_a_competitor():
+    old = [("tess", "92"), ("tess_wl", "92"), ("rapid", "52")]
+    new = [("rapid_ag_psm7", "52"), ("tess_ag_psm7", "52")]
+    assert A.decide("serial", new, old, serial_range=(1, 248))[0] is None
+    assert A.decide("serial", new, old, serial_range=(1, 248), taken_serials={"92"})[0] == "52"
+    assert A.decide("serial", [("rapid_ag_psm7", "92"), ("tess_ag_psm7", "92")], [], taken_serials={"92"})[0] is None
