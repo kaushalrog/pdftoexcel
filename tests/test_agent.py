@@ -408,3 +408,11 @@ def test_value_read_twice_before_blocks_a_different_agreement():
     old = [("tess", "5-78/I"), ("tess_gamma", "5-78/I"), ("rapid", "5-78/1")]
     v, why = A.decide("house", [("rapid_ag_pad", "5-78/1"), ("tess_ag_pad", "5-78/1")], old)
     assert v is None and "read twice" in why
+
+
+def test_serial_outside_printed_range_is_not_a_valid_read():
+    old = [("tess", "913"), ("tess_wl", "913"), ("rapid", "513"), ("rapid_gamma", "513")]
+    v, _ = A.decide("serial", [("rapid_ag_psm7", "513"), ("tess_ag_psm7", "513")], old, serial_range=(1, 640))
+    assert v == "513"
+    v, _ = A.decide("serial", [("rapid_ag_psm7", "913"), ("tess_ag_psm7", "913")], [], serial_range=(1, 640))
+    assert v is None
