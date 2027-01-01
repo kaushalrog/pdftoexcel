@@ -459,6 +459,28 @@ def image_variant(img, method: str):
     return img, 3.0
 
 
+def gender_tail_crop(det, lines: List[Dict[str, Any]]) -> list:
+    """
+    The last word of the "Age ... Gender ... <value>" line, cut from the image (a stamp often hides the word
+    "Gender" but not the value after it). Both engines still have to read the same gender from it.
+    """
+    import re
+
+    import numpy as np
+
+    from src.engine import ocr as O
+
+    for ln in lines:
+        if re.match(r"^\s*A[gq][eo0]\b", ln["text"], re.IGNORECASE):
+            y0, y1 = max(0, int(ln["y0"]) - 2), min(det.shape[0], int(np.ceil(ln["y1"])) + 3)
+            band = det[y0:y1, :]
+            words = O.split_words(band)
+            if len(words) >= 2:
+                s, e = words[-1]
+                return [band[:, max(0, s - 2):e + 3]]
+    return []
+
+
 def _family(m: str) -> str:
     return "rapid" if m.startswith("rapid") else "tess"
 
@@ -632,7 +654,12 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             if m in STAMP_VARIANTS:
                 lines, fields, rtype = variant_parse[(r["ci"], m)]
                 det = variant_det[(r["ci"], m)]
+                if key not in fields and key in cd["fields"]:
+                    # the stamp variant keeps the card's geometry: cut its pixels at the positions parsed before
+                    lines, fields = cd["lines"], cd["fields"]
                 crops = reader.field_crops(det, lines, fields, key)
+                if not crops and key == "gender":
+                    crops = gender_tail_crop(det, lines)
                 if key == "rel" and rtype and not r["cell"].get("rel_type"):
                     rel_types.setdefault(r["ci"], {"tess": rtype, "line": lines[fields["rel"]["parts"][0][0]] if "rel" in fields else None,
                                                    "det": det, "method": m})
@@ -640,6 +667,8 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             else:
                 pad_y = O.px(3) if m == "ag_pad" else 0
                 crops = reader.field_crops(cd["base"], cd["lines"], cd["fields"], key, pad_y=pad_y, wide=(m == "ag_wide"))
+                if not crops and key == "gender":
+                    crops = gender_tail_crop(cd["base"], cd["lines"])
                 items.append((r, m, key, crops, m if m not in ("ag_pad", "ag_wide") else "none"))
 
         # ---- both engines on every item of this attempt ------------------------------------------------
