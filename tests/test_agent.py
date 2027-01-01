@@ -346,3 +346,26 @@ def test_stamp_variants_remove_oblique_strokes_only():
         stroke = (stamped < 200) & (img >= 200)
         assert (out[stroke] >= 200).mean() > 0.5, name
         assert ((out < 200) & (img < 200)).sum() > 0.7 * (img < 200).sum(), name
+
+
+def test_excel_differs_is_rewritten_and_verified_again(monkeypatch, tmp_path):
+    from src.engine import run as R
+
+    cards = _good_cards()
+    rec = reconcile(cards, COVER, SUMMARY)
+    calls = {"write": 0, "verify": 0}
+    real_write = R.write_workbook
+
+    def write(*a, **k):
+        calls["write"] += 1
+        return real_write(*a, **k)
+
+    def verify(path, cards_, rec_):
+        calls["verify"] += 1
+        return {"ok": calls["verify"] > 1, "problems": [] if calls["verify"] > 1 else ["row 2 Name differs"]}
+
+    monkeypatch.setattr(R, "write_workbook", write)
+    monkeypatch.setattr(R, "verify_written", verify)
+    _, reopen, rewrites = R.export_workbook(tmp_path / "t_voters.xlsx", cards, rec, COVER, SUMMARY, {"pdf_name": "t.pdf"})
+    assert reopen["ok"] and calls == {"write": 2, "verify": 2}
+    assert rewrites == [{"attempt": 1, "problems": ["row 2 Name differs"]}]
