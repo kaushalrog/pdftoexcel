@@ -87,11 +87,14 @@ cell_seconds_by_page, samples (unknown layout)
 
 ## Human fix (`src/engine/human.py`)
 
-In the web UI every yellow cell has an input beside the card crop; **Save** posts `POST /api/edit/{job_id}`
-(`{"edits": [{page, card, column, value}]}`). Each value is validated (Voter ID format, age 18-120, gender, relation
-rules: Father Name only on Father cards, `Husband: NAME` in Other Relation), recorded as human-edited (old value, new
-value, time), reconciliation runs again and the same workbook is rewritten and re-verified. CLI:
-`python main.py --edit OUT_DIR PAGE CARD COLUMN VALUE`. `VERIFIED` only when no yellow cell remains and every check passes.
+In the web UI every yellow cell has an input beside the card crop, and **Edit any row** opens all 9 values of any row;
+**Save** posts `POST /api/edit/{job_id}` (`{"edits": [{page, card, column, value, mark}]}`, rows by page and card).
+Each value is validated (Voter ID format, age 18-120, gender, `Husband: NAME` in Other Relation); `mark` can say the
+card prints nothing (`blank`) or the cell is `unreadable` (stays yellow). The edit is saved to `human_edits.json` in the
+job folder first, then reconciliation runs again and the same workbook is rewritten (temp file, reopened, replaced).
+If Excel has the file open the edit is kept and the UI offers **Retry**. A later extraction/agent run in the same folder
+re-applies the saved edits. CLI: `python main.py --edit OUT_DIR PAGE CARD COLUMN VALUE [--mark blank|unreadable]`.
+`VERIFIED` only when no yellow cell remains and every check passes. Storage and API details: `PROJECT_KT.md`, section 3.
 
 ## Results
 
