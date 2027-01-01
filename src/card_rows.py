@@ -107,6 +107,37 @@ def fields(lines):
     return [serial, epic, clean(name), clean(father), house, age[1] if age else '', sex]
 
 
+def refine_fields(card, row, flags):
+    """Use the printed-line classifier only for compatible, single-line fields."""
+    glyphs = card.get('glyphs')
+    if not glyphs:
+        return
+    from rapidfuzz.distance import Levenshtein
+    for j, (value, confidence) in enumerate(glyphs, 1):
+        if j > 1 and len(card['lines']) != 6:
+            continue  # wrapped names shift the following labels
+        if not value or value == row[j]:
+            continue
+        if j == 3 and not row[j]:
+            continue  # other relationship labels have no father field
+        flags.add(j)
+        if confidence < 92:
+            continue
+        if j == 1 and not EPIC.fullmatch(value):
+            continue
+        if j in (2, 3):
+            if not row[j] or not re.fullmatch(r"[A-Za-z .,'-]+", value):
+                continue
+            if j == 3 and not re.match(r"Father", card['lines'][3], re.I):
+                continue
+        if j == 4 and not re.fullmatch(r"[A-Za-z0-9 ./,-]+", value):
+            continue
+        if j == 5 and (not value.isdigit() or not 18 <= int(value) <= 120):
+            continue
+        if Levenshtein.distance(row[j], value) <= max(2, len(row[j])//4):
+            row[j] = value
+
+
 def grid_rows(cards, deletions=False):
     """Compare independent scales and retain review flags for disagreements."""
     rows = VoterRows()
@@ -136,6 +167,7 @@ def grid_rows(cards, deletions=False):
             if deletions:
                 rows.removals.append(row[:2])
             continue
+        refine_fields(card, row, flags)
         rows.flags[id(row)] = flags
         rows.append(row)
     return rows

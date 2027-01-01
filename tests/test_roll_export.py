@@ -60,3 +60,27 @@ def test_tabular_status():
                        ['8','Test','ABC1234567','Male','Active'],
                        ['9','Sample','ABC1234568','Female','Deleted']])
     assert rows==[HEADERS,['8','ABC1234567','Test','','','','Male']]
+
+
+def test_line_model_repairs_only_confident_compatible_fields():
+    card = dict(lines=['1', 'ABC1234867', 'Name : SAMP E', 'Husband Name : Other',
+                       'House Number : §-3', 'Age : 26 Gender : Male'], deleted=False,
+                glyphs=[['ABC1234567', 99], ['SAMPLE', 98], ['Other', 100],
+                        ['5-3', 99], ['28', 67]])
+    with TestClient(app) as client:
+        response = client.post('/api/workbook', files={
+            'scans': ('cards.json', json.dumps([{'cards': [card]}]))})
+    assert response.headers['X-Review'] == '1'
+    sheet = load_workbook(io.BytesIO(response.content)).active
+    assert list(sheet.values)[1] == (1, 'ABC1234567', 'SAMPLE', None, '5-3', 26, 'Male')
+
+
+def test_line_model_respects_wrapping_and_deletions():
+    from src.card_rows import grid_rows
+    card = dict(lines=['7', 'ABC1234567', 'Name : First', 'Last', 'Father Name : Other',
+                       'House Number : 05', 'Age : 36 Gender : Male'], deleted=False,
+                glyphs=[['invalid', 100], ['First', 100], ['Others', 100],
+                        ['55', 100], ['38', 100]])
+    rows = grid_rows([card, dict(card, deleted=True)])
+    assert rows[1:] == [['7', 'ABC1234567', 'First Last', 'Other', '05', '36', 'Male']]
+    assert len(rows.excluded) == 1

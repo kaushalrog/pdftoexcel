@@ -83,3 +83,15 @@ On supported browsers the converter renders pages one at a time and runs up to t
 On the main page, Auto-detect combines recognized English electoral cards and labeled voter tables into one Voters worksheet. It keeps the seven columns Serial No, Voter ID, Name, Father Name, House No, Age and Gender. Cards marked for deletion are skipped. An explicit deletion list can also remove earlier entries by voter ID. Other family relationships leave Father Name blank. Yellow cells mark disagreements between OCR scales, inferred serials and missing or malformed fields. They do not identify every OCR error.
 
 The portrait grid detector looks for repeated card borders, serial boxes and photo boxes. For the common three-column layout it checks badges together with heavy overprinted strokes, even when a PDF contains a partial OCR layer. Unfamiliar stamps, non-English labels, skewed scans and layouts without these features may not be recognized. Compare the output count and flagged values against the source. Covers and unrecognized pages are omitted when a voter sheet is generated. Use Text lines for general text extraction or Advanced roll review to inspect cards manually.
+
+### Browser line recognition for English voter cards
+
+For matching three-column grids, a 170 KB convolutional CTC reader checks the first Tesseract pass. It reads 16-pixel strips of the ID, name, father, house and age fields. The server checks format, score and edit distance before accepting corrections. Disagreements stay highlighted. The worker retries wrapped or incomplete cards and falls back to two-scale recognition if the model cannot load or the grid does not match. File-only API calls use the existing server reader.
+
+To retrain locally, install PyTorch in a development environment with the project dependencies and browser assets. Run from the repository root with a reviewed workbook in original active serial order.
+
+```sh
+python training/train_lines.py roll.pdf reviewed.xlsx candidate.bin --holdout
+```
+
+This reserves every fifth active voter starting with the first. Compare the corresponding output rows against the reference before fitting on all rows without the flag. Check unseen documents separately. Deploy only the validated weights as static/letters.bin. Keep reference files, OCR responses, crops and intermediate training data private.

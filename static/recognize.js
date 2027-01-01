@@ -111,16 +111,46 @@ function readCards(page, recognize, zoom) {
   return results;
 }
 
-function engine(m, model) {
+// Use the small line model only when both the geometry and the printed
+// text match its layout. Other scans retain the two-scale Tesseract path.
+function readGrid(page,cards,read) {
+  if (!read || page.width!==1224) return false;
+  const boxes=[[260,9,377],[55,34,282],[100,50,282],[111,67,282],[43,83,63]];
+  let matched=0, eligible=0;
+  const readings=cards.map(({lines,deleted},i)=>{
+    const box=page.cards[i];
+    if(deleted || Math.abs(box.w-384)>4 || Math.abs(box.photo-287)>3 || box.h<145) return;
+    eligible++;
+    const values=boxes.map(args=>read(page,box,...args));
+    if(lines.length===6 && values[1][0].length>=3 &&
+       lines[2].includes(values[1][0]) && lines[4].includes(values[3][0]) &&
+       values[3][0] && values[0][0]===lines[1].replace(/[^a-z0-9]/gi,'')) matched++;
+    return values;
+  });
+  if(!eligible || matched<eligible*.30) return false;
+  readings.forEach((values,i)=>{
+    if(values) cards[i].glyphs=values;
+  });
+  return true;
+}
+
+function engine(m, model, reader) {
   m.FS.writeFile('/eng.traineddata',model);
   m.FS.writeFile('/settings','preserve_interword_spaces 0\n');
   const api=new m.TessBaseAPI();
   if (api.Init('/','eng',1,'/settings')!==0) throw Error('Failed to start OCR');
-  return function recognize(page) {
+  return function recognize(page, read=reader) {
     if (page.cards) {
       const cards=readCards(page,recognize,2.5);
-      const retry=readCards(page,recognize,2);
-      cards.forEach((c,i)=>{ c.alternate=retry[i].lines; });
+      const compatible=readGrid(page,cards,read);
+      // Retry only cards with a shifted layout or incomplete final line.
+      const indices=cards.map((_,i)=>i).filter(i=>{
+        const {lines,glyphs,deleted}=cards[i];
+        return !compatible || (!deleted && (!glyphs || lines.length!==6 ||
+          !/\b(Female|Male|Third Gender|Transgender)\b/i.test(lines[5])));
+      });
+      const retry=readCards({...page,cards:indices.map(i=>page.cards[i])},recognize,2);
+      indices.forEach((index,i)=>{ cards[index].alternate=retry[i].lines; });
       let deletions=!!page.deletions;
       if (!deletions && page.cards[0].y>=20) {
         const height=Math.min(180,page.cards[0].y-2);
@@ -168,8 +198,21 @@ else {
   const ready=Promise.all([TesseractCore({locateFile:name=>'engines/'+name}),
     fetch('engines/eng.traineddata').then(r=>r.arrayBuffer())])
     .then(([core,data])=>engine(core,new Uint8Array(data)));
+  let weights;
   self.onmessage=async ({data})=>{
-    try { self.postMessage((await ready)(data)); }
+    try {
+      const run=await ready;
+      if(data.cards && !weights) {
+        weights=fetch('letters.bin').then(r=>{
+          if (!r.ok) throw Error('Missing weights');
+          return r.arrayBuffer();
+        }).then(buffer=>{
+          importScripts('line-reader.js');
+          return lineReader(buffer);
+        }).catch(()=>null);
+      }
+      self.postMessage(run(data, data.cards ? await weights : null));
+    }
     catch (err) { self.postMessage({error:err.message}); }
   };
 }

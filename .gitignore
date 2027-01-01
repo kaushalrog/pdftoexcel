@@ -60,3 +60,8 @@ scratch_*.py
 
 static/engines/
 browser-ocr/node_modules
+
+# Local model checkpoints and training data
+checkpoints/
+*.npz
+*.raw

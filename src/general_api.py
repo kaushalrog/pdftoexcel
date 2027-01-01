@@ -68,6 +68,9 @@ CardLines = Annotated[list[Annotated[str, Field(max_length=512)]], Field(min_len
 class GridCard(TypedDict):
     lines: CardLines
     alternate: NotRequired[CardLines]
+    glyphs: NotRequired[Annotated[list[tuple[Annotated[str, Field(max_length=128)],
+                                             Annotated[int, Field(ge=0, le=100)]]],
+                                  Field(min_length=5, max_length=5)]]
     deleted: bool
 
 
