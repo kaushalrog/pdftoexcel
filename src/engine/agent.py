@@ -493,8 +493,15 @@ def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[st
     return v, "Tesseract and RapidOCR agree"
 
 
-def _name_value(cell) -> Optional[str]:
-    """Letters from both engines, spacing checked against the image split of this attempt's crop."""
+def _name_value(cell, old_reads: Optional[List[Tuple[str, str]]] = None) -> Optional[str]:
+    """
+    Names are accepted by the agent under stricter rules than in extraction (hand check: the looser rules let
+    through a dropped space, a dropped trailing "i" and an "l" printed where the stroke rule said "I"):
+    - every valid read of THIS attempt (both engines, line and word reads) has exactly the same letters;
+    - no read with those letters, earlier or now, shows a space the value does not have;
+    - the image split of this attempt's crop gives the same spacing;
+    - the I / l stroke rule is never used: the engines must print the same letter.
+    """
     from src.engine import card_reader as CR
 
     cell.single_ok = False
@@ -502,7 +509,16 @@ def _name_value(cell) -> Optional[str]:
     if not cell.settle():
         return None
     v = cell.value
+    letters = v.replace(" ", "")
+    if "\x00" in v or any(ch in "|!" for ch in v):
+        return None
     sp = CR._space_positions(v)
+    for _, x in cell.reads:
+        if x and CR.is_valid(cell.kind, x) and x.replace(" ", "") != letters:
+            return None
+    for _, x in list(cell.reads) + list(old_reads or []):
+        if x and x.replace(" ", "") == letters and not set(CR._space_positions(x)) <= set(sp):
+            return None
     for fam, img_text, amb in cell.img_reads:
         if CR.merge_letters(v.replace(" ", ""), img_text.replace(" ", "").replace("|", "I")) is not None \
                 and (CR._space_positions(img_text) == sp or set(CR._space_positions(img_text)) ^ set(sp) <= set(amb)):
@@ -695,7 +711,7 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             f = fresh[id(r)]
             if kind in NAME_KINDS:
                 new_reads = list(f.reads)
-                name_v = _name_value(f)
+                name_v = _name_value(f, [tuple(x) for x in r["cell"]["reads"]])
             else:
                 new_reads, name_v = f, None
             old_reads = [tuple(x) for x in r["cell"]["reads"]]
