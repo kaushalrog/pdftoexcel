@@ -101,7 +101,8 @@ def _page_quality(r: Dict[str, Any]) -> Tuple[int, int]:
 
 def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] = None,
                    workers: Optional[int] = None, save_crops: bool = True,
-                   agent_seconds: Optional[float] = None, use_agent: bool = True) -> Dict[str, Any]:
+                   agent_seconds: Optional[float] = None, use_agent: bool = True,
+                   approve_layout: bool = False) -> Dict[str, Any]:
     pdf = Path(pdf_path).resolve()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -169,11 +170,24 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
     if use_agent:
         t0 = time.perf_counter()
         emit("AGENT", 84, "Re-verification agent: re-reading unresolved cells...")
-        agent_log = AG.run_agent(str(pdf), page_res, cards, cover, summary, rec, str(out), workers, agent_seconds)
-        cards, cover, summary = assemble()
-        seq_confirmed += agent_log.get("serials_confirmed_by_sequence", 0)
-        rec = reconcile(cards, cover, summary)
+        agent_log = AG.run_agent(str(pdf), page_res, cards, cover, summary, rec, str(out), workers, agent_seconds,
+                                 approve_layout=approve_layout)
         timings["agent"] = time.perf_counter() - t0
+        if agent_log.get("stopped") == "unknown_layout":
+            # stop this file: nothing is exported until a person has looked at the sample pages
+            timings["total"] = time.perf_counter() - t_all
+            stop = {"pdf": pdf.name, "output_file": "", "verdict": "STOPPED: unknown layout (approval needed)",
+                    "samples": agent_log.get("samples", []), "timings_s": {k: round(v, 1) for k, v in timings.items()},
+                    "rows": 0, "active": 0, "deleted": 0, "yellow_cells": 0, "checks": [], "cards": []}
+            (out / "run_log.json").write_text(json.dumps({**stop, "agent_log": agent_log,
+                                                          "pages": [{k: v for k, v in r.items() if k != "cards"} for _, r in sorted(page_res.items())]},
+                                                         indent=1, default=str), encoding="utf-8")
+            emit("STOPPED", 100, "Unknown layout: sample pages saved for approval")
+            return stop
+        cards, cover, summary = assemble()
+        confirm_serials_by_sequence(cards)
+        seq_confirmed = sum(1 for c in cards if c["cells"]["serial"].get("how", "").endswith("printed sequence"))
+        rec = reconcile(cards, cover, summary)
 
     # Document-level flags (yellow cells) that come from comparing rows, not from a single card
     extra: Dict[Tuple[int, str], str] = {}
