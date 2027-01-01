@@ -605,6 +605,63 @@ class CardCell:
         }
 
 
+ROW_ORDER = ["Serial No", "Voter ID", "Name", "Father Name", "House No", "Age", "Gender", "Other Relation", "Status"]
+
+
+def derive_row(card: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Workbook values and yellow flags of one card, from its cells (the one place these rules live; used by the
+    extraction, the re-verification agent and human edits):
+    - Father Name only when the relation label says Father; Husband / Mother / Other go to Other Relation.
+    - A cell is yellow when it is unresolved, or the relation label is unreadable, or a Father card has no name.
+    - A human edit wins over every read and is never yellow.
+    The card's Status (and a Status flag, if any) is kept as it is.
+    """
+    cells = card["cells"]
+    rel_type = card.get("relation_type", "")
+    rel = cells["rel"]
+    v = card.setdefault("values", {})
+    v["Serial No"] = cells["serial"]["value"]
+    v["Voter ID"] = cells["epic"]["value"]
+    v["Name"] = cells["name"]["value"]
+    v["Father Name"] = rel["value"] if rel_type == "Father" else ""
+    v["House No"] = cells["house"]["value"]
+    v["Age"] = cells["age"]["value"]
+    v["Gender"] = cells["gender"]["value"]
+    v["Other Relation"] = f"{rel_type}: {rel['value']}" if rel_type and rel_type != "Father" and rel["value"] else ""
+    v.setdefault("Status", "Active")
+    card["relation_name"] = rel["value"]
+
+    old = card.get("unresolved", {})
+    unresolved: Dict[str, str] = {}
+    if not cells["serial"]["resolved"]:
+        unresolved["Serial No"] = cells["serial"]["reason"]
+    if not cells["epic"]["resolved"]:
+        unresolved["Voter ID"] = cells["epic"]["reason"]
+    if not cells["name"]["resolved"]:
+        unresolved["Name"] = cells["name"]["reason"]
+    if not rel_type:
+        unresolved["Father Name"] = "Relation label not readable"
+    elif rel_type == "Father":
+        if not rel["resolved"] or not rel["value"]:
+            unresolved["Father Name"] = rel["reason"] or "Father Name blank on a Father card"
+    elif not rel["resolved"]:
+        unresolved["Other Relation"] = rel["reason"]
+    for kind, col in (("house", "House No"), ("age", "Age"), ("gender", "Gender")):
+        if not cells[kind]["resolved"]:
+            unresolved[col] = cells[kind]["reason"]
+    if "Status" in old:
+        unresolved["Status"] = old["Status"]
+    for col, edit in (card.get("human_edits") or {}).items():
+        v[col] = edit["value"]
+        unresolved.pop(col, None)
+        if col in ("Father Name", "Other Relation"):
+            unresolved.pop("Father Name", None)
+            unresolved.pop("Other Relation", None)
+    card["unresolved"] = {k: unresolved[k] for k in ROW_ORDER if k in unresolved}
+    return card
+
+
 def join_words(words: List[str], gaps: List[int]) -> Tuple[str, List[int]]:
     """
     Join word reads using the measured gap before each word (Booth 23, threshold 190):
@@ -1140,32 +1197,6 @@ class PageCardReader:
             status_ok = False
             status_reason = f"Stamp-like strokes without a deletion badge (stamp={stamp})"
 
-        rel_type = c.get("rel_type", "")
-        relcell = cells["rel"]
-        rel_ok = bool(rel_type) and relcell.resolved
-        father = relcell.value if rel_type == "Father" else ""
-        other = f"{rel_type}: {relcell.value}" if rel_type and rel_type != "Father" and relcell.value else ""
-
-        unresolved: Dict[str, str] = {}
-        if not serial.resolved:
-            unresolved["Serial No"] = serial.reason
-        if not epic.resolved:
-            unresolved["Voter ID"] = epic.reason
-        if not cells["name"].resolved:
-            unresolved["Name"] = cells["name"].reason
-        if not rel_type:
-            unresolved["Father Name"] = "Relation label not readable"
-        elif rel_type == "Father":
-            if not relcell.resolved or not father:
-                unresolved["Father Name"] = relcell.reason or "Father Name blank on a Father card"
-        elif not relcell.resolved:
-            unresolved["Other Relation"] = relcell.reason
-        for kind, col in (("house", "House No"), ("age", "Age"), ("gender", "Gender")):
-            if not cells[kind].resolved:
-                unresolved[col] = cells[kind].reason
-        if not status_ok:
-            unresolved["Status"] = status_reason
-
         readable_core = sum(1 for cell in (serial, epic, cells["name"]) if cell.value)
         card = {
             "page": page_no,
@@ -1173,19 +1204,8 @@ class PageCardReader:
             "card_id": meta["card_id"],
             "bbox": list(meta["bbox"]),
             "page_type": page_type,
-            "values": {
-                "Serial No": serial.value,
-                "Voter ID": epic.value,
-                "Name": cells["name"].value,
-                "Father Name": father,
-                "House No": cells["house"].value,
-                "Age": cells["age"].value,
-                "Gender": cells["gender"].value,
-                "Other Relation": other,
-                "Status": status,
-            },
-            "relation_type": rel_type,
-            "relation_name": relcell.value,
+            "values": {"Status": status},
+            "relation_type": c.get("rel_type", ""),
             "deletion_code": del_code,
             "badge_reads": b_reads,
             "stamp_score": stamp,
@@ -1193,10 +1213,11 @@ class PageCardReader:
                 "serial": serial.to_dict(), "epic": epic.to_dict(),
                 **{k: v.to_dict() for k, v in cells.items()},
             },
-            "unresolved": unresolved,
+            "unresolved": {} if status_ok else {"Status": status_reason},
             "unreadable": readable_core == 0,
             "ocr_lines": [ln["text"] for ln in c["lines"]],
         }
+        derive_row(card)
         if crop_saver is not None:
             card["crop_path"] = crop_saver(card, crop.full_image)
         return card
