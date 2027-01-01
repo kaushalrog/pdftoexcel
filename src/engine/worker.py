@@ -48,12 +48,26 @@ def _doc(path: str):
     return docs[path]
 
 
-def _detect_cards(gray: np.ndarray, page_no: int, rescan: bool):
+# Detection settings the agent tries when a page has fewer cards than expected (extraction used the defaults:
+# threshold 200, border support 0.70; the rescan used the loose size limits below)
+AGENT_DETECT_SETTINGS = (
+    {"bin_threshold": 185, "min_border_support": 0.60},
+    {"bin_threshold": 215, "min_border_support": 0.60},
+    {"bin_threshold": 230, "min_border_support": 0.55, "min_ink_density": 0.004},
+)
+
+
+def _detect_cards(gray: np.ndarray, page_no: int, rescan: bool, agent: bool = False):
     from src.layout_detector import LayoutDetector
 
     rgb = Image.fromarray(gray).convert("RGB")
     cards = _STATE["layout"].detect_active_cards(rgb, page_no, deskew=False)
     note = ""
+    if agent:
+        for kw in AGENT_DETECT_SETTINGS:
+            alt = LayoutDetector(**kw).detect_active_cards(rgb, page_no, deskew=False)
+            if len(alt) > len(cards):
+                cards, note = alt, "agent: detector " + ", ".join(f"{k}={v}" for k, v in kw.items()) + f" found {len(alt)} cards"
     if rescan:
         loose = LayoutDetector(min_card_width_ratio=0.15, max_card_width_ratio=0.5, min_card_height_ratio=0.04,
                                max_card_height_ratio=0.2, min_aspect_ratio=1.4, max_aspect_ratio=4.0, min_ink_density=0.005)
@@ -77,13 +91,23 @@ def process_page(pdf_path: str, page_index: int, crops_dir: Optional[str], mode:
     t["load"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
+    raw_gray = gray
     gray, angle = deskew_gray(gray)
     t["deskew"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    rescan = mode == "rescan"
-    rgb, cards, det_note = _detect_cards(gray, pno, rescan)
+    rescan = mode in ("rescan", "agent_rotate")
+    rgb, cards, det_note = _detect_cards(gray, pno, rescan, agent=mode in ("agent_detect", "agent_rotate"))
     rotation = 0
+    if mode == "agent_rotate":
+        # a different skew estimator (Canny + 0.1 deg Hough over all edges) than the extraction's rule-based one
+        alt_angle = round(_STATE["layout"].estimate_skew_angle(raw_gray), 3)
+        if alt_angle != angle:
+            g2, _ = deskew_gray(raw_gray, alt_angle)
+            r2, c2, n2 = _detect_cards(g2, pno, True, agent=True)
+            if len(c2) > len(cards):
+                gray, angle, rgb, cards = g2, alt_angle, r2, c2
+                det_note = f"agent: skew {alt_angle} deg (edge Hough)" + (f"; {n2}" if n2 else "")
     if rescan and not cards:
         for rot, code in ((180, 1), (90, 0), (270, 2)):
             import cv2
@@ -100,6 +124,20 @@ def process_page(pdf_path: str, page_index: int, crops_dir: Optional[str], mode:
     big = Image.fromarray(gray).resize((gray.shape[1] * 2, gray.shape[0] * 2), Image.Resampling.BICUBIC).convert("RGB")
     ptype, evidence = _STATE["classifier"].classify_with_evidence(pno, big, detected_cards_count=len(cards))
     ptype = ptype.value
+    if mode == "agent_rotate" and ptype == "UNKNOWN" and not cards:
+        # reclassify the page turned 90 / 180 / 270 degrees (a scanned page may be rotated)
+        import cv2
+
+        for rot, code in ((180, cv2.ROTATE_180), (90, cv2.ROTATE_90_CLOCKWISE), (270, cv2.ROTATE_90_COUNTERCLOCKWISE)):
+            rg = cv2.rotate(gray, code)
+            rbig = Image.fromarray(rg).resize((rg.shape[1] * 2, rg.shape[0] * 2), Image.Resampling.BICUBIC).convert("RGB")
+            r_rgb, r_cards, _ = _detect_cards(rg, pno, True, agent=True)
+            rtype, rev = _STATE["classifier"].classify_with_evidence(pno, rbig, detected_cards_count=len(r_cards))
+            if rtype.value != "UNKNOWN" or len(r_cards) >= 3:
+                gray, rgb, cards, rotation, big = rg, r_rgb, r_cards, rot, rbig
+                ptype, evidence = rtype.value, rev
+                det_note = f"agent: page rotated {rot} deg and reclassified as {ptype}"
+                break
     t["classify"] = time.perf_counter() - t0
 
     result: Dict[str, Any] = {
