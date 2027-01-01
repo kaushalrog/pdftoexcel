@@ -133,6 +133,30 @@ def unknown_layout(page_res: Dict[int, Dict[str, Any]], cover: Optional[Dict[str
     return not with_cards and not (cover and cover.get("found"))
 
 
+def summary_inconsistent(summary: Optional[Dict[str, Any]], rec: Dict[str, Any]) -> str:
+    """Why the summary page as read cannot be right (its own arithmetic, or a failing summary check), or ''."""
+    if not summary:
+        return ""
+    warn = [w for w in summary.get("parse_warnings", []) if "arithmetic" in w.lower()]
+    if warn:
+        return warn[0]
+    bad = [c["check"] for c in rec.get("checks", []) if c["check"].startswith("Summary") and c["result"] == "FAIL"]
+    return bad[0] if bad else ""
+
+
+def _summary_consistent(s: Dict[str, Any]) -> bool:
+    keys = ("mother_total", "additions_total", "deletions_total", "net_total")
+    if any(s.get(k) is None for k in keys):
+        return False
+    if s["mother_total"] + s["additions_total"] - s["deletions_total"] != s["net_total"]:
+        return False
+    for part in ("mother", "net"):
+        vals = [s.get(f"{part}_{g}") for g in ("male", "female", "third")]
+        if all(v is not None for v in vals) and sum(vals) != s[f"{part}_total"]:
+            return False
+    return True
+
+
 def _cell_trigger(card: Dict[str, Any], column: str, reason: str, dup_epics: set, rep_serials: set) -> str:
     stamped = card["values"].get("Status") == "Deleted" or card.get("stamp_score", 0) >= 250
     if column == "Voter ID" and card["values"]["Voter ID"] in dup_epics and card["values"]["Status"] == "Active":
@@ -160,6 +184,8 @@ def build_work_list(page_res: Dict[int, Dict[str, Any]], cards: List[Dict[str, A
     net = ("net_male", "net_female", "net_third", "net_total")
     if not summary or any(summary.get(k) is None for k in net):
         tasks.append(Task("counts_unreadable", "doc", detail="summary page net counts not read"))
+    elif summary_inconsistent(summary, rec):
+        tasks.append(Task("counts_unreadable", "doc", detail="summary page figures inconsistent: " + summary_inconsistent(summary, rec)))
     if reopen is not None and not reopen.get("ok", True):
         tasks.append(Task("excel_differs", "doc", detail=f"{len(reopen.get('mismatches', []))} cell(s) differ after reopening"))
 
@@ -338,25 +364,29 @@ def recover_counts(pdf: str, page_res: Dict[int, Dict[str, Any]], tasks: List[Ta
         summary = page_res.get(sum_p, {}).get("summary")
 
         # summary page: 3x and gamma variants (extraction used one 2x read)
-        if not summary or any(summary.get(k) is None for k in net):
+        summary_task = next((t for t in tasks if t.trigger == "counts_unreadable" and "summary" in t.detail), None)
+        if summary_task is not None:
             g, _ = deskew_gray(load_page_gray(doc, sum_p - 1)[0])
             reads = []
-            for name, img in (("agent_3x", O.upscale(g, 3.0)), ("agent_gamma2.5x", O.gamma(O.upscale(g, 2.5), 1.6))):
+            for name, img in (("agent_1.5x", O.upscale(g, 1.5)), ("agent_3x", O.upscale(g, 3.0)),
+                              ("agent_gamma2.5x", O.gamma(O.upscale(g, 2.5), 1.6)), ("agent_2.5x", O.upscale(g, 2.5))):
                 try:
                     s = SummaryPageParser().parse(Image.fromarray(img).convert("RGB")).model_dump()
                 except Exception:
                     continue
-                if all(s.get(k) is not None for k in net):
+                # a summary read only counts if its own table arithmetic holds
+                if all(s.get(k) is not None for k in net) and _summary_consistent(s):
                     reads.append((name, s))
             vals = [tuple(s[k] for k in net) for _, s in reads]
+            full = [tuple(s.get(k) for k in ("mother_total", "additions_total", "deletions_total") + net) for _, s in reads]
             cover_net = (cover["male"], cover["female"], cover["third"], cover["net_total"]) if cover and cover.get("found") else None
             accept = None
-            if len(vals) >= 2 and vals[0] == vals[1]:
-                accept = reads[0][1]
-                why = "two summary-page variants agree"
-            elif cover_net and any(v == cover_net for v in vals):
+            if cover_net and any(v == cover_net for v in vals):
                 accept = reads[vals.index(cover_net)][1]
-                why = "summary-page variant equals the first-page counts"
+                why = "summary-page variant is self-consistent and equals the first-page counts"
+            elif not cover_net and len(full) >= 2 and full[0] == full[1]:
+                accept = reads[0][1]
+                why = "two self-consistent summary-page variants agree"
             entry = {"page": sum_p, "what": "summary net counts", "variants": {nm: [s.get(k) for k in net] for nm, s in reads},
                      "result": ("accepted: " + why) if accept else "not confirmed"}
             log["counts"].append(entry)
