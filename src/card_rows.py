@@ -76,6 +76,7 @@ class VoterRows(list):
         self.flags = {}
         self.excluded = []
         self.removals = []
+        self.singleton_scan = False
 
 
 EPIC = re.compile(r'[A-Z]{3}[0-9]{7}')
@@ -155,6 +156,7 @@ def refine_fields(card, row, flags):
 def grid_rows(cards, deletions=False):
     """Compare independent scales and retain review flags for disagreements."""
     rows = VoterRows()
+    rows.singleton_scan = len(cards) == 1 and not deletions
     pairs = [(fields(c['lines']), fields(c.get('alternate', c['lines']))) for c in cards]
     offsets = Counter(int(s)-i for i,pair in enumerate(pairs) for s in {v[0] for v in pair}
                       if re.fullmatch('[0-9]{1,6}', s))
@@ -203,6 +205,26 @@ def grid_rows(cards, deletions=False):
 def reconcile(pages):
     """Only explicit deletion lists invalidate earlier records with matching IDs."""
     records = [r for page in pages for r in page[1:]]
+    # A one-card page has no neighbours within its own grid. Restore a
+    # clipped prefix only between two consecutive runs with one missing
+    # serial, and only if the visible suffix duplicates an existing row.
+    serials = Counter(r[0] for r in records)
+    for left, page, right in zip(pages, pages[1:], pages[2:]):
+        if not (getattr(page, 'singleton_scan', False) and len(page) == 2
+                and len(left) >= 3 and len(right) >= 3):
+            continue
+        row = page[1]
+        suffix = row[0]
+        if not suffix or serials[suffix] < 2 or not re.fullmatch('[0-9]{1,6}', left[-1][0]):
+            continue
+        n = int(left[-1][0]) + 1
+        if (not serials[str(n)] and str(n).endswith(suffix)
+                and left[-2][0] == str(n-2) and right[1][0] == str(n+1)
+                and right[2][0] == str(n+2)):
+            serials[suffix] -= 1
+            row[0] = str(n)
+            serials[row[0]] += 1
+            page.flags.setdefault(id(row), set()).add(0)
     excluded = [r for page in pages for r in getattr(page, 'removals', [])]
     removed_ids = {r[1] for r in excluded if EPIC.fullmatch(r[1])}
     removed_numbers = {r[0] for r in excluded if r[0] and not r[1]}

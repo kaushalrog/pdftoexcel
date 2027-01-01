@@ -1,3 +1,98 @@
+// Check isolated printed initials and punctuation on the name line.
+// Restrict changes to the original form font and untouched single lines.
+function verifyName(gray,width,base,line,top) {
+  const m=line.match(/^(Name\s*:\s*|Fathers Name\s*:\s*)(.+)$/i);
+  if(!m) return line;
+  const uppercase=/^[A-Zl1 .,-]+$/.test(m[2]) && /[A-Z]{2}/.test(m[2]);
+  if(!uppercase && !/[A-Za-z][.,]$/.test(m[2])) return line;
+  const start=/^Name/i.test(line)?90:164;
+  const parts=[];
+  for(let x=start;x<456;x++) {
+    let low=30,high=-1,count=0;
+    for(let dy=0;dy<24;dy++) {
+      if(gray[base+(top+dy)*width+x]<150) {
+        low=Math.min(low,dy);high=dy;count++;
+      }
+    }
+    if(!count)continue;
+    let prev=parts[parts.length-1];
+    if(!prev || x>prev.end+1) {
+      prev={left:x,end:x,low,high,count:0};
+      parts.push(prev);
+    }
+    prev.end=x;prev.low=Math.min(prev.low,low);prev.high=Math.max(prev.high,high);
+    prev.count=Math.max(prev.count,count);
+  }
+  const marks=parts.filter(v=>v.high-v.low>=1);
+  if(!marks.length) return line;
+  const first=marks[0],last=marks.at(-1);
+  let value=m[2];
+  // A punctuation mark occupies a small, separate group near the baseline.
+  if(/[A-Za-z][.,]$/.test(value) && last.high-last.low>=12 && last.end<448)
+    value=value.slice(0,-1);
+  if(uppercase) {
+    if(first.end-first.left<=2 && first.count>=14 && first.high-first.low<=19) {
+      if(value[0]==='.')value='I'+value;
+      else if(/^[1l]/.test(value))value='I'+value.slice(1);
+    }
+    if(/[l1]/.test(value) && marks.filter(v=>v.end-v.left<=2 && v.count>=14).length===(value.match(/[Il1]/g)||[]).length)
+      value=value.replace(/[l1]/g,'I');
+    if(last.end-last.left<=2 && last.count>=14 && /[A-HJ-Z]$/.test(value) &&
+       marks.length>=2 && last.left-marks.at(-2).end<=5 &&
+       marks.filter(v=>v.end-v.left<=2 && v.count>=14).length===(value.match(/I/g)||[]).length+1)
+      value+='I';
+  }
+  return m[1]+value;
+}
+
+// Narrow-font IDs can confuse 5 with 6. Only accept a correction when
+// the isolated glyph has the long horizontal cap and flat left stroke of 5.
+function verifyDigits(gray, stride, offset, text, alternate) {
+  const id=text.replace(/\s/g,'');
+  if(!/^[A-Z]{2,3}\d{7}$/.test(id) || (id.length===10 && !id.includes('6'))) return text;
+  const groups=[];
+  let last=-2;
+  for(let x=0;x<193;x++) {
+    let ink=0;
+    for(let y=0;y<32;y++) if(gray[offset+y*stride+x]<150) ink++;
+    if(!ink) continue;
+    if(last+1!==x) groups.push([x,x]);
+    groups[groups.length-1][1]=last=x;
+  }
+  if(groups.length!==10) return text;
+  let result=id;
+  if(result.length===9) {
+    // A clipped initial can also distort the next letter. Require the
+    // second scale to independently confirm all nine remaining characters.
+    if(!alternate || !alternate.replace(/\s/g,'').endsWith(id)) return text;
+    const [a,b]=groups[0];
+    if(b-a>2) return text;
+    let height=0;
+    for(let y=0;y<32;y++) for(let x=a;x<=b;x++) {
+      if(gray[offset+y*stride+x]<150) {height++;break;}
+    }
+    if(height<16 || height>20) return text;
+    result='I'+id;
+  }
+  for(let j=3;j<10;j++) {
+    if(result[j]!=='6') continue;
+    const [a,b]=groups[j];
+    if(b-a<9 || b-a>12) continue;
+    let top=-1, bottom=-1, cap=0;
+    for(let y=0;y<32;y++) {
+      let ink=0;
+      for(let x=a;x<=b;x++) if(gray[offset+y*stride+x]<160) ink++;
+      if(ink<2) continue;
+      if(top<0) top=y;
+      bottom=y;
+      if(y-top<3) cap=Math.max(cap,ink);
+    }
+    if(cap>=7 && bottom-top>=15 && bottom-top<=19)
+      result=result.slice(0,j)+'5'+result.slice(j+1);
+  }
+  return result===id ? text : result;
+}
+
 // Original 1983px election form. Use ink in the scanned image, not a
 // dictionary of names, to check whitespace and the diagonal deletion mark.
 function checkRollPixels(page, cards) {
@@ -78,9 +173,17 @@ function checkRollPixels(page, cards) {
     const base=Math.round(b.y*scale)*width+Math.round(b.x*scale);
     if(stamped(base)) { c.deleted=true;return; }
     const original=c.lines.slice();
+    const idStart=(Math.round(b.y*scale)+11)*width+Math.round((b.x+b.w)*scale)-198;
+    c.lines[1]=verifyDigits(gray,width,idStart,c.lines[1],c.alternate?.[1]);
     for(let j=2;j<Math.min(8,c.lines.length);j++)
       c.lines[j]=spaced(base,c.lines[j],54+Math.round((j-2)*26.5));
+    for(let j=2;j<Math.min(5,c.lines.length);j++)
+      c.lines[j]=verifyName(gray,width,base,c.lines[j],54+Math.round((j-2)*26.5));
     if(!c.alternate && original.some((v,j)=>v!==c.lines[j])) c.alternate=original;
   });
 }
-if(typeof module!=='undefined') module.exports=checkRollPixels;
+if(typeof module!=='undefined') {
+  module.exports=checkRollPixels;
+  module.exports.verifyDigits=verifyDigits;
+  module.exports.verifyName=verifyName;
+}

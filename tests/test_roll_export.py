@@ -115,3 +115,15 @@ def test_duplicate_serial_repair_with_unreadable_neighbor():
     rows = grid_rows([dict(lines=[s, 'ABC1234567'], deleted=False) for s in serials])
     assert [r[0] for r in rows[1:]] == list(map(str, range(11, 31)))
     assert 0 in rows.flags[id(rows[3])]
+
+
+def test_single_card_page_requires_matching_suffix_and_both_runs():
+    from src.card_rows import grid_rows, reconcile
+
+    def page(*numbers):
+        return grid_rows([dict(lines=[str(s), 'ABC1234567'], deleted=False) for s in numbers])
+
+    for suffix, following, expected in [(1, 92, '91'), (1, 93, '1'), (2, 92, '2')]:
+        rows = reconcile([page(1, 2), page(89, 90), page(suffix), page(following, following+1)])
+        assert rows[5][0] == expected
+        assert (0 in rows.flags[id(rows[5])]) == (expected == '91')

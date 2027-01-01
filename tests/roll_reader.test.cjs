@@ -47,3 +47,41 @@ test('checks diagonal stamp separately from the serial badge and restores initia
   check(page,[card]);
   assert.equal(card.deleted,true);
 });
+
+test('a printed cap distinguishes a five from a curved six', () => {
+  const {verifyDigits}=require('../static/roll-pixels.js');
+  const width=200, data=new Uint8Array(32*width).fill(255);
+  function mark(x,y,w) {data.fill(0,y*width+x,y*width+x+w)}
+  for(let i=0;i<10;i++) {
+    const x=10+15*i;
+    for(let y=6;y<=23;y++) mark(x,y,2);
+    mark(x,21,11);
+  }
+  const id='ABC6600000';
+  assert.equal(verifyDigits(data,width,0,id),id);
+  mark(55,6,8);
+  assert.equal(verifyDigits(data,width,0,id),'ABC5600000');
+  assert.equal(verifyDigits(data,width,0,'XYZ0000000'),'XYZ0000000');
+});
+
+test('requires printed evidence to remove punctuation or recover an initial', () => {
+  const {verifyName}=require('../static/roll-pixels.js');
+  const width=500,data=new Uint8Array(width*24).fill(255);
+  const read=s=>verifyName(data,width,0,'Name : '+s,0);
+  for(let y=3;y<20;y++) data.fill(0,y*width+93,y*width+95);
+  for(let y=3;y<20;y++) data.fill(0,y*width+113,y*width+165);
+  assert.equal(read('. EXAMPLE.'),'Name : I. EXAMPLE');
+  data.fill(0,19*width+170,19*width+172);
+  data.fill(0,18*width+170,18*width+172);
+  assert.equal(read('I. EXAMPLE.'),'Name : I. EXAMPLE.');
+});
+
+test('a clipped initial requires a matching second read of the suffix', () => {
+  const {verifyDigits}=require('../static/roll-pixels.js');
+  const data=new Uint8Array(32*200).fill(255);
+  for(let i=0;i<10;i++) for(let y=6;y<24;y++) data[y*200+10+15*i]=0;
+  const read=alt=>verifyDigits(data,200,0,'AB1234567',alt);
+  assert.equal(read('|AB1234567'),'IAB1234567');
+  assert.equal(read('ICB1234567'),'AB1234567');
+  assert.equal(read(), 'AB1234567');
+});
