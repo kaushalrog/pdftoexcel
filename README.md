@@ -65,8 +65,8 @@ Hand check against the card images (every cell compared):
 | 50 fresh rows (seed 99; not used for tuning) | 443 / 449 = 98.7 % | 5 | 1 | 44 / 50 |
 | 50 fresh rows with `CROSSCHECK_ALL_NAMES=1` (186 s) | 442 / 449 = 98.4 % | 7 | 0 | 43 / 50 |
 
-The remaining silent error in default mode is a confident single Tesseract read of a name ("A VENKATADAI" for
-"A VENKATADRI"); `CROSSCHECK_ALL_NAMES=1` sends every name through RapidOCR as well and turns such cases yellow.
+The remaining silent error in default mode is a confident single Tesseract read of a name ("A SAMPLEDAI" for
+"A SAMPLEDRI"); `CROSSCHECK_ALL_NAMES=1` sends every name through RapidOCR as well and turns such cases yellow.
 
 ## How it works
 
