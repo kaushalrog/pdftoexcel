@@ -31,17 +31,38 @@ def _candidates(text: str) -> List[Tuple[int, int, int, int, int, int]]:
     return out
 
 
-def parse_cover_counts(gray: np.ndarray) -> Dict[str, Any]:
+def agent_cover_variants(gray: np.ndarray) -> Dict[str, np.ndarray]:
+    """
+    Crops and image variants the extraction did not use (it read the bottom 55% at 2x, gray and line-removed):
+    other bands of the page at 2.5x / 3x, and a gamma-darkened copy. Table lines are always removed (with the
+    lines left in, Tesseract does not find the count row at all).
+    """
+    h, w = gray.shape
+
+    def nolines(img: np.ndarray) -> np.ndarray:
+        return np.array(SummaryPageParser._remove_table_lines(Image.fromarray(img).convert("RGB")).convert("L"))
+
+    low = gray[int(h * 0.30):, :]
+    mid = gray[int(h * 0.40):int(h * 0.85), :]
+    return {
+        "agent_mid2.5x": nolines(O.upscale(mid, 2.5)),
+        "agent_low3x": nolines(O.upscale(low, 3.0)),
+        "agent_mid3x_gamma": nolines(O.gamma(O.upscale(mid, 3.0), 1.6)),
+    }
+
+
+def parse_cover_counts(gray: np.ndarray, variants: Optional[Dict[str, np.ndarray]] = None,
+                       psms: Tuple[int, ...] = (6, 4)) -> Dict[str, Any]:
     h, w = gray.shape
     region = gray[int(h * 0.45):, :]
-    variants = {
+    variants = variants or {
         "gray2x": O.clean_bg(O.upscale(region, 2.0)),
         "nolines2x": np.array(SummaryPageParser._remove_table_lines(Image.fromarray(O.upscale(region, 2.0)).convert("RGB"))),
     }
     votes: Dict[Tuple[int, ...], List[str]] = {}
     texts: Dict[str, str] = {}
     for name, img in variants.items():
-        for psm in (6, 4):
+        for psm in psms:
             try:
                 txt = pytesseract.image_to_string(Image.fromarray(img), lang="eng", config=f"--psm {psm}")
             except Exception:
