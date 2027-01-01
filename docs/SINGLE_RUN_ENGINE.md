@@ -1,7 +1,8 @@
 # Single-Run Engine (`src/engine/`)
 
-One PDF in, one workbook out: `<pdf_name>_voters.xlsx`. Extraction, re-reading of flagged cells, count
-reconciliation and the reverse check of the written workbook all run in one call:
+One PDF in, one workbook out: `<pdf_name>_voters.xlsx`. Extraction, rescan, the re-verification agent, count
+reconciliation and the reverse check of the written workbook all run in one call
+(extract → rescan → agent → export → verify; agent: [REVERIFY_AGENT.md](REVERIFY_AGENT.md)):
 
 ```python
 from src.engine.run import run_single_pdf
@@ -48,7 +49,9 @@ was resolved, rescans, unresolved cells).
 | Deleted cards | Stamp strokes (long straight lines at the stamp's own angle) are removed and inpainted, then the card is read fully; every field needs two agreeing reads. | `card_reader.py` |
 | Reconcile | First page: start/end serial, M/F/TG, net total (accepted only if two OCR variants agree and the table arithmetic holds). Summary page cross-check. | `cover.py`, `reconcile.py` |
 | Rescan | Pages holding missing/repeated/unreadable serials are re-processed (looser card detector, rotation). | `run.py` |
-| Write + reverse check | Workbook written, reopened with openpyxl and compared cell by cell. | `excel.py` |
+| Agent | Rule-based re-reading of everything still failing, with new methods; accepted only when both engines agree on a new crop (max 5 attempts per cell, 120 s). | `agent.py` |
+| Write + reverse check | Workbook written, reopened with openpyxl and compared cell by cell; rewritten if it differs. | `excel.py`, `run.py` |
+| Human fix | A typed value for a yellow cell is validated, recorded as human-edited; checks re-run, same workbook rewritten. | `human.py` |
 
 Pages run in a `ProcessPoolExecutor` (default `min(8, cpus/2)` workers, `PDF2XL_WORKERS` overrides); every
 native library is pinned to one thread per worker (`OMP_THREAD_LIMIT=1`, `OMP_NUM_THREADS=1`,
@@ -85,8 +88,10 @@ Everything else stays unresolved (yellow) — the output never guesses.
 - 139 s (CLI), 141 s through the web UI; old pipeline 1404–1666 s.
 - 786 rows = 750 Active (375 M / 375 F / 0 TG) + 36 Deleted; serials complete; all count checks PASS.
 - 272 yellow cells (158 in the 36 stamped Deleted rows, 114 in 94 Active rows) → `NOT VERIFIED`.
-- Hand check: 100 rows (used for tuning) 878/898 cells = 97.8 %, 0 silent errors; 50 fresh rows 443/449 = 98.7 %,
-  1 silent error. With `CROSSCHECK_ALL_NAMES=1`: 186 s, 0 silent errors on both samples.
+- Hand check: 100 rows (used for tuning, so not independent) 878/898 cells = 97.8 %, 0 silent errors; 50 fresh rows
+  443/449 = 98.7 %, 1 silent error. With `CROSSCHECK_ALL_NAMES=1`: 186 s, 0 silent errors on the 50 fresh rows
+  (the only untuned sample).
+- These are v3.0.0 figures (no agent). v3.1.0 results are in [REVERIFY_AGENT.md](REVERIFY_AGENT.md).
 - Known limits: words under the DELETED stamp are often unreadable for both engines at ~150 DPI (left yellow);
   house-number suffixes `B`/`8`, `C`/`0`, `Q`/`0`, `I`/`1` and some 5/6/8 digits are genuinely ambiguous at this
   resolution (left yellow).
