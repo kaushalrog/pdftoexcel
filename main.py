@@ -44,19 +44,23 @@ def convert(pdf: Path, out_dir: Path, workers: int, agent_seconds=None, use_agen
 
 
 def edit(args) -> None:
-    """Human fix from the command line: --edit OUT_DIR PAGE CARD COLUMN VALUE (rewrites the same workbook)."""
+    """Human fix from the command line: --edit OUT_DIR PAGE CARD COLUMN VALUE [--mark] (rewrites the same workbook)."""
     from src.engine.human import apply_edits
 
     out_dir, page, card, column, value = args.edit
     if not (Path(out_dir) / "run_log.json").exists():
         console.print(f"[red]No finished run in {out_dir} (run_log.json missing)[/red]")
         sys.exit(1)
-    res = apply_edits(out_dir, [{"page": int(page), "card": int(card), "column": column, "value": value}], who="cli")
+    res = apply_edits(out_dir, [{"page": int(page), "card": int(card), "column": column, "value": value,
+                                 "mark": args.mark}], who="cli")
     if not res["ok"]:
         for e in res["errors"]:
             console.print(f"[red]{e['column']}: {e['error']}[/red]")
         sys.exit(1)
     console.print(f"{res['verdict']}  yellow cells={res['yellow_cells']}  workbook re-verified={res['reopen_ok']}")
+    if not res["workbook_written"]:
+        console.print(f"[yellow]{res['message']}[/yellow]")
+        sys.exit(3)
 
 
 def main():
@@ -71,7 +75,9 @@ def main():
     ap.add_argument("--no-agent", action="store_true", help="Skip the re-verification agent")
     ap.add_argument("--approve-layout", action="store_true", help="Extract even if the layout is unknown (after looking at the samples)")
     ap.add_argument("--edit", nargs=5, metavar=("OUT_DIR", "PAGE", "CARD", "COLUMN", "VALUE"),
-                    help="Human fix of one yellow cell in a finished run; input_path is ignored")
+                    help="Human fix of any cell in a finished run (saved in human_edits.json); input_path is ignored")
+    ap.add_argument("--mark", choices=("value", "blank", "unreadable"), default="value",
+                    help="With --edit: value (default), blank (the card prints nothing) or unreadable (stays yellow)")
     args = ap.parse_args()
     if args.edit:
         edit(args)
