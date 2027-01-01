@@ -459,6 +459,24 @@ def image_variant(img, method: str):
     return img, 3.0
 
 
+def relation_label_prefix(txt: str) -> str:
+    """
+    Relation label at the start of a RapidOCR line read, which usually has no colon ("FathersName:..." or
+    "HusandsName..."): the letters must start with one label word within 2 edits, closer than to any other.
+    """
+    from src.engine import card_reader as CR
+
+    k = CR._label_key(txt)
+    scored = []
+    for key in CR.REL_KEY_TO_ENUM:
+        d = min(CR._lev(k[:len(v)], v) for v in CR.FUZZY_LABELS[key] if len(v) >= 8)
+        scored.append((d, key))
+    scored.sort()
+    if scored and scored[0][0] <= 2 and (len(scored) == 1 or scored[1][0] > scored[0][0]):
+        return scored[0][1]
+    return ""
+
+
 def gender_tail_crop(det, lines: List[Dict[str, Any]]) -> list:
     """
     The last word of the "Age ... Gender ... <value>" line, cut from the image (a stamp often hides the word
@@ -763,7 +781,7 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             bands.append(det[y0:y1, :])
         for (ci, d), (txt, _) in zip(todo, rapid.rec(bands, xstretch=1.0) if bands else []):
             fz = CR._fuzzy_label(txt)
-            rkey = fz[0] if fz else ""
+            rkey = fz[0] if fz else relation_label_prefix(txt)
             r_enum = CR.REL_KEY_TO_ENUM.get(rkey, "")
             if not r_enum:
                 for rel_enum, rel_re in reader.fx._rel_patterns:
