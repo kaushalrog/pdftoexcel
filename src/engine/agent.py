@@ -503,8 +503,42 @@ def _family(m: str) -> str:
     return "rapid" if m.startswith("rapid") else "tess"
 
 
+def glyph_problem(kind: str, v: str, crops: list) -> str:
+    """
+    Image checks for house numbers and ages (hand check: both engines agreed on "4" for a stamped "4-23", on
+    "5-78/1" for a printed "5-78/I"):
+    - the crop must not show more letter-sized glyphs than the value has characters (a dropped character);
+    - a house number must not end in 1 / I / l where the image shows a bare bar (they cannot be told apart).
+    Returns a reason to reject, or "".
+    """
+    from src.engine import ocr as O
+
+    if not crops or kind not in ("house", "age"):
+        return ""
+    if kind == "house":
+        glyphs = sum(O.glyph_count(c) for c in crops)
+        need = len([ch for ch in v if ch not in "-.,"])
+        if glyphs > need:
+            return f"image shows {glyphs} characters, value has {need}"
+        words = O.split_words(crops[-1])
+        if words and v[-1] in "1Il":
+            s, e = words[-1]
+            whole, _, last_bar = O.stroke_glyph(crops[-1][:, max(0, s - 1):e + 1])
+            if whole or last_bar:
+                return "last character is a bare bar: I, l and 1 cannot be told apart"
+        return ""
+    words = O.split_words(crops[0])
+    if words:
+        s, e = words[0]
+        glyphs = O.glyph_count(crops[0][:, max(0, s - 1):e + 1])
+        if glyphs > len(v):
+            return f"image shows {glyphs} digits, value has {len(v)}"
+    return ""
+
+
 def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[str, str]],
-           old_value: str = "", old_resolved: bool = False, name_value: Optional[str] = None) -> Tuple[Optional[str], str]:
+           old_value: str = "", old_resolved: bool = False, name_value: Optional[str] = None,
+           crops: Optional[list] = None, base_crops: Optional[list] = None) -> Tuple[Optional[str], str]:
     """
     Decision rules for one attempt:
     - Tesseract and RapidOCR must produce the same valid value from THIS attempt's crop (two reads of one
@@ -528,6 +562,18 @@ def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[st
             fams.setdefault(x2, set()).add(_family(m))
     if any(x != v and len(f) >= 2 for x, f in fams.items()):
         return None, "conflicts with an earlier value read by both engines"
+    if kind not in NAME_KINDS:
+        counts: Dict[str, int] = {}
+        for m, x in old_reads:
+            x2 = CR.gender_class(x) if kind == "gender" else x
+            if CR.is_valid(kind, x2) and x2 != v:
+                counts[x2] = counts.get(x2, 0) + 1
+        if any(n >= 2 for n in counts.values()):
+            return None, "another value was read twice before"
+    for cs in (crops, base_crops):
+        why = glyph_problem(kind, v, cs or [])
+        if why:
+            return None, why
     if old_resolved and old_value and v != old_value:
         return None, f"differs from the value the extraction confirmed"
     return v, "Tesseract and RapidOCR agree"
@@ -660,14 +706,14 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
                 p = CR.parse_card_lines(reader.fx, lines)
                 variant_parse[key] = (lines, p["fields"], p["rel_type"])
 
-        items = []   # (rec, method, kind, native crops, pixel-variant name)
+        items = []   # (rec, method, kind, native crops, pixel-variant name, crops of the same place in the base image)
         for r in batch:
             m, key, cd = r["plan"][att], r["cell"]["key"], cards[r["ci"]]
             if key in ("serial", "epic"):
                 raw = cd["ser_raw"] if key == "serial" else cd["epi_raw"]
                 tight = cd["ser"] if key == "serial" else cd["epi"]
                 crop = O.pad(raw, 4) if m == "ag_pad" else tight
-                items.append((r, m, key, [crop], m))
+                items.append((r, m, key, [crop], m, None))
                 continue
             if m in STAMP_VARIANTS:
                 lines, fields, rtype = variant_parse[(r["ci"], m)]
@@ -676,18 +722,20 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
                     # the stamp variant keeps the card's geometry: cut its pixels at the positions parsed before
                     lines, fields = cd["lines"], cd["fields"]
                 crops = reader.field_crops(det, lines, fields, key)
+                # the same place in the extraction's stamp-cleaned image: a variant must not have erased text there
+                base_crops = reader.field_crops(cd["base"], lines, fields, key)
                 if not crops and key == "gender":
                     crops = gender_tail_crop(det, lines)
                 if key == "rel" and rtype and not r["cell"].get("rel_type"):
                     rel_types.setdefault(r["ci"], {"tess": rtype, "line": lines[fields["rel"]["parts"][0][0]] if "rel" in fields else None,
                                                    "det": det, "method": m})
-                items.append((r, m, key, crops, "none"))
+                items.append((r, m, key, crops, "none", base_crops))
             else:
                 pad_y = O.px(3) if m == "ag_pad" else 0
                 crops = reader.field_crops(cd["base"], cd["lines"], cd["fields"], key, pad_y=pad_y, wide=(m == "ag_wide"))
                 if not crops and key == "gender":
                     crops = gender_tail_crop(cd["base"], cd["lines"])
-                items.append((r, m, key, crops, m if m not in ("ag_pad", "ag_wide") else "none"))
+                items.append((r, m, key, crops, m if m not in ("ag_pad", "ag_wide") else "none", None))
 
         # ---- both engines on every item of this attempt ------------------------------------------------
         name_items = [it for it in items if it[2] in NAME_KINDS and it[3]]
@@ -752,7 +800,7 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
 
         # ---- decide ------------------------------------------------------------------------------------
         for it in items:
-            r, m, kind, crops, _ = it
+            r, m, kind, crops, _, base_crops = it
             if not crops:
                 continue
             f = fresh[id(r)]
@@ -762,7 +810,8 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             else:
                 new_reads, name_v = f, None
             old_reads = [tuple(x) for x in r["cell"]["reads"]]
-            v, why = decide(kind, new_reads, old_reads, r["cell"]["old_value"], r["cell"]["old_resolved"], name_v)
+            v, why = decide(kind, new_reads, old_reads, r["cell"]["old_value"], r["cell"]["old_resolved"], name_v,
+                            crops=crops, base_crops=base_crops)
             r["attempts"].append({"method": m, "reads": [list(x) for x in new_reads], "result": ("accepted" if v else "rejected") + ": " + why})
             if v:
                 r["value"], r["method"] = v, m
