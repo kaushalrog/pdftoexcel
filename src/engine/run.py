@@ -36,20 +36,32 @@ def output_name(pdf_path: Path) -> str:
     return f"{stem}_voters.xlsx"
 
 
+def crashed_page(page: int, mode: str, err: BaseException) -> Dict[str, Any]:
+    """Placeholder for a page whose worker raised or died; the agent retries it alone."""
+    return {"page": page, "page_type": "ERROR", "cards": [], "card_count": 0, "mode": mode,
+            "error": f"{type(err).__name__}: {err}"[:300]}
+
+
 def _run_pages(pdf: str, pages: List[int], crops_dir: Optional[str], mode: str, workers: int,
                on_done: Callable[[Dict[str, Any]], None]) -> Dict[int, Dict[str, Any]]:
     results: Dict[int, Dict[str, Any]] = {}
     if workers <= 1 or len(pages) <= 1:
         init_worker()
         for p in pages:
-            r = process_page(pdf, p - 1, crops_dir, mode)
+            try:
+                r = process_page(pdf, p - 1, crops_dir, mode)
+            except Exception as err:  # one bad page must not lose the others
+                r = crashed_page(p, mode, err)
             results[p] = r
             on_done(r)
         return results
     with cf.ProcessPoolExecutor(max_workers=min(workers, len(pages)), initializer=init_worker) as ex:
         futs = {ex.submit(process_page, pdf, p - 1, crops_dir, mode): p for p in pages}
         for fut in cf.as_completed(futs):
-            r = fut.result()
+            try:
+                r = fut.result()
+            except Exception as err:  # includes BrokenProcessPool when a worker process dies
+                r = crashed_page(futs[fut], mode, err)
             results[futs[fut]] = r
             on_done(r)
     return results
@@ -109,7 +121,7 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
     def on_page(r):
         done[0] += 1
         emit("EXTRACT", 2 + 78 * done[0] / n_pages,
-             f"Page {r['page']}/{n_pages}: {r['page_type']} ({r['card_count']} cards)")
+             f"Page {r['page']}/{n_pages}: {r['page_type']} ({r.get('card_count', 0)} cards)")
 
     emit("EXTRACT", 1, f"Reading {n_pages} pages with {workers} workers...")
     page_res = _run_pages(str(pdf), list(range(1, n_pages + 1)), crops_dir, "normal", workers, on_page)
