@@ -63,7 +63,8 @@ def _normalize_candidate(col_name: str, val: str, valid_genders: Dict[str, str])
         return ""
     if col_name in ("Name", "Father Name"):
         # Strip trailing edge dust punctuation only (never alter letters or insert guessed letters)
-        v = v.strip(" :;,-_|")
+        # ('|' and '!' are NOT stripped: they are usually an OCR'd initial "I" and must be re-read, not dropped)
+        v = v.strip(" :;,")
         return re.sub(r"\s+", " ", v).strip()
     if col_name == "House No":
         v = v.strip(" :;,")
