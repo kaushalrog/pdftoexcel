@@ -1,9 +1,10 @@
 # Electoral Roll PDF to Excel
 
-Converts an Indian Electoral Roll (Form 20) PDF into **one** workbook, `<pdf_name>_voters.xlsx`, in one
-automatic run: extraction, re-reading of doubtful cells, count verification against the roll's own first
-page and summary page, and a reverse check of the written file. Everything runs locally (Tesseract +
-RapidOCR); nothing is sent anywhere.
+Converts an Indian Electoral Roll PDF into **one** workbook, `<pdf_name>_voters.xlsx`, in one automatic run
+(v3.1.0): extraction → rescan → re-verification agent → export → verify. Counts are checked against the roll's own
+first page and summary page, and the written file is reopened and compared. Cells that stay yellow can be fixed by a
+person in the web UI; the same workbook is rewritten. Everything runs locally (Tesseract + RapidOCR); nothing is sent
+anywhere, and no LLM decides any value.
 
 ## Output
 
@@ -38,12 +39,32 @@ python -m uvicorn server:app --host 127.0.0.1 --port 8000      # or: python run_
 # Command line (a PDF or a folder of PDFs)
 python main.py "path\to\roll.pdf" -o output\roll
 python main.py "path\to\folder" -o output\batch --fail-on-unverified
+
+# Human fix of one yellow cell in a finished run (same as the input box in the web UI)
+python main.py --edit output\roll PAGE CARD "Name" "TEST NAME"
 ```
 
-Options: `--workers N` / `PDF2XL_WORKERS=N` (default `min(8, CPUs/2)`), `CROSSCHECK_ALL_NAMES=1` (see below).
-Internal logs: `run_log.json` and `crops/` next to the workbook.
+Options: `--workers N` / `PDF2XL_WORKERS=N` (default `min(8, CPUs/2)`), `--agent-seconds N` / `PDF2XL_AGENT_SECONDS`
+(default 120), `--no-agent`, `--approve-layout` (extract a file that stopped on an unknown layout),
+`CROSSCHECK_ALL_NAMES=1` (see below). Internal logs: `run_log.json`, `crops/` and `agent_crops/` next to the workbook.
 
-## Booth 23 results (i7-13700H, 8 workers)
+## Re-verification agent and human fix
+
+After extraction and rescan, `src/engine/agent.py` re-reads everything that failed (unreadable counts, unknown or
+crashed pages, missing cards or serials, disagreeing or blank cells, text under the DELETED stamp, duplicate Voter IDs)
+with crops and image variants the extraction did not use. A value is accepted only when Tesseract and RapidOCR agree on
+the same new crop and image checks pass; at most 5 attempts per cell, 120 s in total. Everything else stays yellow with
+all readings. In the web UI each yellow cell has an input beside the card crop; **Save** records a human edit, runs the
+checks again and rewrites the same workbook. See [docs/REVERIFY_AGENT.md](docs/REVERIFY_AGENT.md).
+
+## Booth 23 results with the agent (v3.1.0, i7-13700H, 8 workers)
+
+216.3 s (extraction 118.6 s + agent 97.2 s); 786 rows = 750 Active (375 M / 375 F / 0 TG) + 36 Deleted; all count
+checks PASS; yellow cells 272 → 215 (57 cleared by the agent) → NOT VERIFIED until a person fixes the rest. On 8 other
+rolls the agent also recovered missing serials and a misread summary page. 100 agent-cleared cells from 9 rolls were
+compared with the cards: 100 correct (after 11 wrong values in earlier rounds led to tighter rules).
+
+## Booth 23 results of v3.0.0 (before the agent)
 
 | | Previous pipeline | Now |
 |---|---|---|
@@ -67,6 +88,7 @@ Hand check against the card images (every cell compared):
 
 The remaining silent error in default mode is a confident single Tesseract read of a name ("A SAMPLEDAI" for
 "A SAMPLEDRI"); `CROSSCHECK_ALL_NAMES=1` sends every name through RapidOCR as well and turns such cases yellow.
+"0 silent errors" was measured on the 50 untuned rows only (the 100-row sample was used to tune the rules).
 
 ## How it works
 
@@ -76,7 +98,7 @@ findings (why the old pipeline was slow and where its errors came from). Code: `
 ## Tests
 
 ```powershell
-python -m pytest                                            # 77 tests
+python -m pytest                                            # 130 passed, 1 skipped (131 with RUN_BOOTH23=1)
 $env:RUN_BOOTH23="1"; python -m pytest tests/test_engine.py -k booth23    # full Booth 23 run (needs the fixture)
 ```
 
