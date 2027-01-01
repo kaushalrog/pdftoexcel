@@ -1,6 +1,6 @@
 """Native page access: use each page's embedded scan at its own resolution (no re-rasterising)."""
 
-from typing import Any, Dict, Tuple
+from typing import Optional, Any, Dict, Tuple
 
 import cv2
 import numpy as np
@@ -92,8 +92,10 @@ def fast_skew_angle(gray: np.ndarray) -> float:
     return 0.0 if abs(med) < 0.12 else med
 
 
-def deskew_gray(gray: np.ndarray) -> Tuple[np.ndarray, float]:
-    angle = fast_skew_angle(gray)
+def deskew_gray(gray: np.ndarray, angle: Optional[float] = None) -> Tuple[np.ndarray, float]:
+    """Level the page. `angle` re-applies a known skew (the agent rebuilds the exact page a worker read)."""
+    if angle is None:
+        angle = fast_skew_angle(gray)
     if angle == 0.0:
         return gray, 0.0
     h, w = gray.shape
