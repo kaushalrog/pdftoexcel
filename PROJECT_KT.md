@@ -1,4 +1,6 @@
-# Project Knowledge Transfer (KT): Electoral Roll PDF to Excel (`v3.1.0`)
+# Project Knowledge Transfer (KT): Electoral Roll PDF to Excel (`v3.1.1`)
+
+> v3.1.1 fixes saving of human edits: edits are stored in the job folder, survive a server restart, work on any cell of any row, and a workbook locked by Excel no longer loses the edit (see section 3, "Human edits").
 
 **Repository:** `pdftoexcel` ([https://github.com/navaddip/pdftoexcel](https://github.com/navaddip/pdftoexcel))  
 **Stack:** Python 3.10+, PyMuPDF (`pymupdf`), OpenCV, Tesseract OCR 5, RapidOCR (`onnxruntime`), RapidFuzz, openpyxl, Pandas, Pydantic, FastAPI, Uvicorn, SQLite (WAL), Pytest
@@ -42,22 +44,34 @@ Pipeline: **extract → rescan → agent → export → verify** (`run_single_pd
 | [reconcile.py](src/engine/reconcile.py) | Evaluates count continuity, duplicates, and summary/cover cross-checks (`reconcile`), and flags only problematic pages (`missing`/`repeated`/`unreadable` serials) via `pages_to_rescan`. |
 | [run.py](src/engine/run.py) | Coordinates parallel Stage 1 extraction (`_run_pages`, a crashed page becomes an ERROR page instead of failing the run), sequence corroboration (`confirm_serials_by_sequence`), Stage 2 targeted rescan (`rescan` mode accepting pages only on strict quality gain), Stage 3 agent (`run_agent`), Stage 4 `export_workbook` (write, reopen, rewrite up to 2x if it differs). Stops on an unknown layout unless `approve_layout=True`. |
 | [agent.py](src/engine/agent.py) | **Re-verification agent** (rule-based). Triggers: counts unreadable/inconsistent, unknown page class, crashed page worker, fewer cards than the grid, missing/repeated serial, engines disagree, blank/invalid value, DELETED stamp over text, duplicate Active Voter ID, Excel differs after reopening, unknown layout (stop + sample pages for approval). Decision rules: Tesseract and RapidOCR must agree on a **new** crop (same-engine agreement never counts), no conflicting earlier value, confirmed values only confirmed never replaced, serials within start..end and not confirmed elsewhere, strict name spacing/case rules, glyph/hyphen/bare-bar image checks for house numbers and ages, max **5 attempts per cell**, **120 s** time limit (`PDF2XL_AGENT_SECONDS`, `--agent-seconds`), never touches human edits. Log: `run_log.json["agent_log"]` (work list with every attempt, updates with old value / new value / method / crop, unresolved with all readings). Details: [docs/REVERIFY_AGENT.md](docs/REVERIFY_AGENT.md). |
-| [human.py](src/engine/human.py) | Human fix: validates a typed value per column, records it as human-edited (old value, new value, time), re-runs reconciliation and rewrites + re-verifies the same workbook. |
+| [human.py](src/engine/human.py) | Human fix of any cell of any row (addressed by page + card, never by serial): validates the value per column, or takes the marks `blank` (the card prints nothing) / `unreadable` (stays yellow); saves the edit to `human_edits.json` **first**, re-runs reconciliation, rewrites + re-verifies the same workbook (temp file, then replace). `reapply_saved_edits` puts saved edits back on a new extraction/agent run in the same folder, so they are never overwritten. |
 | [excel.py](src/engine/excel.py) | Formats and writes `<pdf_name>_voters.xlsx` (`write_workbook`), highlights unresolved cells yellow (`#FFFF00`), enforces `@` text format on `Voter ID` & `House No`, and runs `verify_written` by reopening the saved `.xlsx`. |
 
 ---
 
 ## 3. Web Studio UI & REST API (`v3.1.0`)
 
-- **Frontend ([static/index.html](static/index.html), [static/style.css](static/style.css), [static/app.js](static/app.js))**: Clean single-flow interface: drop/select roll PDF → **Convert to Excel** → live percentage bar → Verdict badge, Checks table, Yellow Cells card-crop gallery with an **input beside each yellow cell** and a **Save** button (human edit), and one **Download Excel** button. An unknown layout shows sample pages and an **Approve and extract** button.
+- **Frontend ([static/index.html](static/index.html), [static/style.css](static/style.css), [static/app.js](static/app.js))**: Clean single-flow interface: drop/select roll PDF → **Convert to Excel** → live percentage bar → Verdict badge, Checks table, Yellow Cells card-crop gallery with an **input beside each yellow cell** (plus a choice: as typed / shown value is correct / card prints nothing / unreadable) and a **Save** button, an **Edit any row** search (serial, page/card such as `3/1`, Voter ID or name) that opens all 9 values of a row for editing, a status line that says **Saved** or shows the real error (with **Retry writing the workbook** when Excel has the file open), and one **Download Excel** button. The job id is kept in the address (`/#job=<id>`), so a reload or a server restart returns to the same job. An unknown layout shows sample pages and an **Approve and extract** button.
 - **FastAPI Server ([server.py](server.py))**:
   - `GET /`: Serves Web Studio UI.
   - `POST /api/convert`: Queues one PDF under `uploads/<job_id>/` and runs `run_single_pdf` sequentially behind `_run_lock` (each run already utilizes multi-process workers).
   - `GET /api/status/{job_id}` & `GET /api/jobs`: Live progress percentages, summary metrics, check rows, timings, and unresolved cell payloads.
-  - `GET /api/download/{job_id}`: Streams `<pdf_name>_voters.xlsx`.
+  - `GET /api/download/{job_id}`: Streams `<pdf_name>_voters.xlsx` (`Cache-Control: no-store`). If the last save could not write the workbook it is rewritten first; if it is still locked: 409 with the message (a stale file is never served).
   - `GET /api/card-image/{job_id}/{page}/{card}`: Serves individual cropped card PNGs for visual comparison.
-  - `POST /api/edit/{job_id}`: Human fix, body `{"edits": [{"page", "card", "column", "value"}]}`; 422 with messages if a value is invalid (nothing changes); otherwise the same workbook is rewritten and re-verified and the new result is returned.
+  - `POST /api/edit/{job_id}`: Human fix of any cell, body `{"edits": [{"page", "card", "column", "value", "mark"}]}` (`mark`: `value` default, `blank`, `unreadable`). 200 `{ok, saved, workbook_written, message, applied, result}`; 422 `{errors: [{column, error}]}` if any edit is invalid or the card does not exist (nothing changes); 400 for a bad body or unknown column; 404 unknown job. If the workbook is open in Excel: 200 with `workbook_written: false` and a message to close it and retry; the edit is already saved.
+  - `POST /api/rewrite/{job_id}`: Retry writing the workbook after it was locked (same response as an edit).
+  - `GET /api/rows/{job_id}?q=`: Find rows to edit by serial, `page/card`, Voter ID or part of a name (values, yellow columns, human-edited columns).
   - `GET /api/sample/{job_id}/{n}` and `POST /api/approve/{job_id}`: sample pages of a file stopped on an unknown layout, and approval to extract it.
+- **Errors**: every error is JSON (`{"detail": ...}`), including unexpected 500s, so the UI can always show the message.
+- **Human edits: storage and behaviour** (`src/engine/human.py`, job folder `jobs_output/<job_id>/`):
+  - `job.json`: job metadata (file name, status, paths). On a restart the server rebuilds jobs from the folders; a conversion cut off by the restart is reported as failed ("upload again").
+  - `human_edits.json`: every human edit in order, `{"version": 1, "edits": [{page, card, card_id, serial, column, value, typed, mark, old_value, at, by}]}`; the latest edit of a cell wins. Written first (temp file + replace).
+  - `run_log.json`: updated cards, counts, verdict, `human_edit_log`, `workbook_stale` (true while a save could not replace the workbook). Written with temp file + replace.
+  - The workbook is written to `~saving_<name>.xlsx`, reopened and compared, then replaces `<pdf_name>_voters.xlsx`; a failed write never leaves a half file.
+  - An edited cell is not yellow (unless marked `unreadable`). Father Name typed on a non-Father card makes it a Father card (and Other Relation is cleared), and the reverse for Other Relation: the person reading the card decides the relation.
+  - Extraction and agent re-runs in the same folder re-apply `human_edits.json` before the agent and before export; the agent skips human-edited cells. Measured on roll 143: 8 of 8 edits kept after a full re-run.
+  - VERIFIED only when no yellow cell remains and every count check passes.
+  - The UI never uses the SQLite `/api/v2/review/...` endpoints; v3 jobs are not stored in SQLite.
 - **V2 Governance & Auth Router ([src/review/router.py](src/review/router.py))**: Mounted on `server.py` backed by WAL SQLite (`data/app_state.db` in [src/db/sqlite_store.py](src/db/sqlite_store.py)) providing `/api/auth/login`, `/logout`, `/me`, `/users`, `/api/profiles/{profile_id}/approve`, and `/api/v2/review/{job_id}/decision`, `/history`.
 
 ---
@@ -78,10 +92,11 @@ python -m uvicorn server:app --host 127.0.0.1 --port 8000
 python main.py "path\to\roll.pdf" -o output\roll
 python main.py "path\to\folder" -o output\batch --workers 8 --fail-on-unverified
 
-# 3. Human fix of one yellow cell from the CLI (rewrites the same workbook)
+# 3. Human fix of any cell from the CLI (page, card, column; saved in human_edits.json; rewrites the same workbook)
 python main.py --edit output\roll 28 12 Name "TEST NAME"
+python main.py --edit output\roll 28 12 "House No" "" --mark blank
 
-# 4. Run automated test suite (130 passed + 1 opt-in Booth 23 test skipped; 131 passed with RUN_BOOTH23=1)
+# 4. Run automated test suite (v3.1.1: 145 passed + 1 opt-in Booth 23 test skipped)
 python -m pytest -v
 $env:RUN_BOOTH23="1"; python -m pytest tests/test_engine.py -k booth23
 ```
@@ -105,7 +120,7 @@ $env:RUN_BOOTH23="1"; python -m pytest tests/test_engine.py -k booth23
 
 All numbers below come from real runs (i7-13700H, 8 workers, mains power unless noted); none are estimates.
 
-- **Pytest Verification (v3.1.0)**: **`130 passed, 1 skipped`**; with `RUN_BOOTH23=1`: **`131 passed`** in 245 s. New: `tests/test_agent.py` (every trigger, page/crash/layout/count recovery, decision rules, stamp variants, Excel rewrite), `tests/test_human_edit.py`, server tests for the edit and approval endpoints.
+- **Pytest Verification (v3.1.1)**: **`145 passed, 1 skipped`** in 180 s (v3.1.0: 130 passed, 1 skipped; with `RUN_BOOTH23=1` 131 passed in 245 s). v3.1.1 adds `tests/test_human_save_api.py` (save then download, 5 edits survive a restart, any row / blank / unreadable, locked Excel, bad job or card id, JSON errors) and storage / lock / re-run tests in `tests/test_human_edit.py`. New: `tests/test_agent.py` (every trigger, page/crash/layout/count recovery, decision rules, stamp variants, Excel rewrite), `tests/test_human_edit.py`, server tests for the edit and approval endpoints.
 - **`Booth 23`, v3.1.0 final** (extract → rescan → agent → export → verify):
   - **Runtime**: **`216.3s`** (extraction 118.6 s + agent 97.2 s); v3.0.0 without the agent took `139s`. One run on a throttled machine took 355 s (agent stopped at its 120 s limit and cleared fewer cells).
   - **Completeness**: **`786` rows** (`750 Active`: `375 Male / 375 Female / 0 Third Gender`, plus `36 Deleted`), `0` missing / repeated serials, all count checks PASS.
