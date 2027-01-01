@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 from typing import Annotated
+from typing_extensions import TypedDict, NotRequired
 from pydantic import Field, TypeAdapter, ValidationError
 from fastapi.responses import FileResponse
 import os
@@ -61,7 +62,21 @@ async def example():
 Coord = Annotated[int, Field(ge=0, le=8100)]
 Word = tuple[Coord, Coord, Coord, Coord, Annotated[str, Field(max_length=1024)], int]
 PageWords = Annotated[list[Word], Field(max_length=12000)]
-Scans = TypeAdapter(Annotated[list[PageWords | None], Field(min_length=1, max_length=300)])
+CardLines = Annotated[list[Annotated[str, Field(max_length=512)]], Field(min_length=2, max_length=20)]
+
+
+class GridCard(TypedDict):
+    lines: CardLines
+    alternate: NotRequired[CardLines]
+    deleted: bool
+
+
+class GridPage(TypedDict):
+    deletions: NotRequired[bool]
+    cards: Annotated[list[GridCard], Field(min_length=1, max_length=100)]
+
+
+Scans = TypeAdapter(Annotated[list[PageWords | GridPage | None], Field(min_length=1, max_length=300)])
 
 
 @router.get('/static/engines/{asset}')
@@ -90,7 +105,7 @@ async def workbook(file: UploadFile | None = None, scans: UploadFile | None = No
             recognized = Scans.validate_json(raw, strict=True)
         except ValidationError:
             raise HTTPException(400, 'Invalid scan data.')
-        if any(x1 <= x0 or y1 <= y0 for page in recognized if page
+        if any(x1 <= x0 or y1 <= y0 for page in recognized if isinstance(page, list)
                for x0, y0, x1, y1, _, _ in page):
             raise HTTPException(400, 'Invalid scan coordinates.')
     data = None
@@ -105,7 +120,8 @@ async def workbook(file: UploadFile | None = None, scans: UploadFile | None = No
     if lang != 'eng' and lang not in languages():
         raise HTTPException(400, 'Choose an installed OCR language.')
     try:
-        content, pages, rows, scanned, empty = await run_worker(convert, data, mode, lang, as_text, recognized)
+        content, pages, rows, scanned, empty, stats = await run_worker(
+            convert, data, mode, lang, as_text, recognized, True)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -116,6 +132,6 @@ async def workbook(file: UploadFile | None = None, scans: UploadFile | None = No
         logging.exception('Workbook conversion failed')
         raise HTTPException(422, 'Could not convert this PDF. Check for corruption or try text lines.')
     return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                    headers={'Content-Disposition': 'attachment; filename="converted.xlsx"',
+                    headers={**stats, 'Content-Disposition': 'attachment; filename="converted.xlsx"',
                              'Cache-Control': 'no-store', 'X-Pages': str(pages), 'X-Rows': str(rows),
                              'X-OCR': str(len(scanned)), 'X-Empty': ', '.join(map(str, empty))})

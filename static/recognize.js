@@ -51,14 +51,87 @@ function prepare({gray:g,width:w,height:h,prose}) {
   }
 }
 
+// Pack only the printed data into a column for a single OCR pass per batch.
+// Keep card boundaries independent of how the OCR engine segments lines.
+// Bicubic interpolation retains small character strokes in low-DPI scans.
+function enlarge(src,width,scale) {
+  const height=src.length/width, stride=width*scale;
+  function resizeRow(input,offset,step,n,output,base,inc) {
+    for(let i=0;i<n*scale;i++) {
+      const x=(i+.5)/scale-.5, left=Math.floor(x), t=x-left, u=1-t;
+      const a=input[offset+Math.max(0,left-1)*step];
+      const b=input[offset+Math.max(0,left)*step];
+      const c=input[offset+Math.min(n-1,left+1)*step];
+      const d=input[offset+Math.min(n-1,left+2)*step];
+      output[base+i*inc]=b*u*u*(1+2*t)+c*t*t*(1+2*u)+.75*t*u*((c-a)*u+(b-d)*t);
+    }
+  }
+  const tmp=new Float32Array(stride*height);
+  const out=new Uint8ClampedArray(stride*height*scale);
+  for(let y=0;y<height;y++) resizeRow(src,width*y,1,width,tmp,stride*y,1);
+  for(let x=0;x<stride;x++) resizeRow(tmp,x,stride,height,out,x,stride);
+  return out;
+}
+
+function readCards(page, recognize, zoom) {
+  const results=[];
+  const {gray,width,cards}=page;
+  const pitch=150, lineWidth=310;
+  for(let start=0;start<cards.length;start+=10) {
+    const group=cards.slice(start,start+10);
+    const stride=lineWidth*zoom;
+    const packed=new Uint8Array(lineWidth*pitch*group.length).fill(255);
+    const rows=group.map(c=>({deleted:!!c.deleted,lines:['','']}));
+    group.forEach(({x,y,w,h,edge,photo},i)=>{
+      function copy(left,top,right,bottom,dx,dy) {
+        for(let r=top;r<bottom;r++) {
+          const src=(y+r)*width+x+left;
+          const pos=(pitch*i+r-top+dy)*lineWidth+dx;
+          packed.set(gray.subarray(src,src+right-left),pos);
+        }
+      }
+      copy(Math.max(9,edge-55),9,edge-2,26,12,8);
+      copy(w-122,7,w-5,27,165,6);
+      copy(6,34,Math.min(photo-3,lineWidth-12),Math.min(h-5,147),10,34);
+    });
+    const pixels=enlarge(packed,lineWidth,zoom);
+
+    const words=recognize({gray:pixels,width:stride,height:pitch*group.length*zoom,packed:true});
+    for (const [x,y,r,b,text] of words) {
+      const center=(y+b)/(2*zoom);
+      const index=Math.floor(center/pitch),cy=center%pitch;
+      if (!rows[index]) continue;
+      const line=cy<30 ? (x/zoom<115 ? 0 : 1) : 2+Math.round((cy-41)/16);
+      const arr=rows[index].lines;
+      while (arr.length<=line) arr.push('');
+      arr[line]=(arr[line]+' '+text).trim();
+    }
+    results.push(...rows);
+  }
+  return results;
+}
+
 function engine(m, model) {
   m.FS.writeFile('/eng.traineddata',model);
   m.FS.writeFile('/settings','preserve_interword_spaces 0\n');
   const api=new m.TessBaseAPI();
   if (api.Init('/','eng',1,'/settings')!==0) throw Error('Failed to start OCR');
-  return page => {
+  return function recognize(page) {
+    if (page.cards) {
+      const cards=readCards(page,recognize,2.5);
+      const retry=readCards(page,recognize,2);
+      cards.forEach((c,i)=>{ c.alternate=retry[i].lines; });
+      let deletions=!!page.deletions;
+      if (!deletions && page.cards[0].y>=20) {
+        const height=Math.min(180,page.cards[0].y-2);
+        const heading=recognize({gray:page.gray.slice(0,height*page.width),
+          width:page.width,height,packed:true}).map(w=>w[4]).join(' ');
+        deletions=/list of deletions/i.test(heading);
+      }
+      return {cards,deletions};
+    }
     const {gray,width,height,prose}=page;
-    prepare(page);
+    if (!page.packed) prepare(page);
     const header=new TextEncoder().encode('P5\n'+width+' '+height+'\n255\n');
     const input=new Uint8Array(header.length+gray.length);
     input.set(header); input.set(gray,header.length);

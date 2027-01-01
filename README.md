@@ -77,3 +77,9 @@ python -m unittest discover -s tests -v
 The Docker build ships pinned MuPDF and Tesseract WebAssembly packages plus the English OCR data on the same origin. For a local checkout run `cd browser-ocr && npm install --ignore-scripts && sh install.sh /path/to/eng.traineddata` before starting the app. Without those assets the original server OCR remains available.
 
 On supported browsers the converter renders pages one at a time and runs up to three recognition workers. It sends word coordinates and text to the workbook API. Mixed documents and fallback conversions send the source PDF too. Device speed, first-use asset downloads and Render startup affect elapsed time. API clients uploading only a file continue to use server OCR. Do not upload sensitive records to an untrusted deployment.
+
+### Automatic electoral-roll export
+
+On the main page, Auto-detect combines recognized English electoral cards and labeled voter tables into one Voters worksheet. It keeps the seven columns Serial No, Voter ID, Name, Father Name, House No, Age and Gender. Cards marked for deletion are skipped. An explicit deletion list can also remove earlier entries by voter ID. Other family relationships leave Father Name blank. Yellow cells mark disagreements between OCR scales, inferred serials and missing or malformed fields. They do not identify every OCR error.
+
+The portrait grid detector looks for repeated card borders, serial boxes and photo boxes. For the common three-column layout it checks badges together with heavy overprinted strokes, even when a PDF contains a partial OCR layer. Unfamiliar stamps, non-English labels, skewed scans and layouts without these features may not be recognized. Compare the output count and flagged values against the source. Covers and unrecognized pages are omitted when a voter sheet is generated. Use Text lines for general text extraction or Advanced roll review to inspect cards manually.

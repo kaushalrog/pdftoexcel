@@ -16,7 +16,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from src.card_rows import card_rows, HEADERS
+from src.roll_scan import recognize
+from src.card_rows import card_rows, HEADERS, grid_rows, reconcile, table_roll, VoterRows
 from src.config import TESSERACT_CMD
 
 if TESSERACT_CMD:
@@ -144,6 +145,8 @@ def layout(words, lines_only=False, scanned=False):
 
 
 def scan_rows(words, mode):
+    if isinstance(words, dict):
+        return grid_rows(words['cards'], words.get('deletions', False))
     if mode != 'lines' and words:
         cards = card_rows(words)
         if cards:
@@ -160,6 +163,13 @@ def scan_rows(words, mode):
 def extract(page, mode, lang):
     words = page.get_text("words") if mode != 'ocr' else []
     scanned = mode == 'ocr' or (not words and mode != 'digital')
+    if mode in ('auto', 'ocr') and page.rect.height > page.rect.width and page.get_images():
+        lead = ' '.join(w[4] for w in words[:80]).lower()
+        hint = 'assembly constituency' in lead or 'house number' in lead
+        if hint or scanned:
+            cards = recognize(page, lang, hint)
+            if cards:
+                return grid_rows(cards[0], cards[1] or 'list of deletions' in lead), True
     if scanned:
         words = ocr(page, lang)
         return scan_rows(words, mode), True
@@ -253,12 +263,12 @@ def write_sheet(sheet, rows, as_text):
     sheet.freeze_panes = 'A2'
 
 
-def convert(data, mode='auto', lang='eng', as_text=False, recognized=None):
+def convert(data, mode='auto', lang='eng', as_text=False, recognized=None, report=False):
     """Use supplied OCR for scanned pages and the original PDF for digital pages."""
     if recognized is not None and data is None:
         if not all(page is not None for page in recognized):
             raise ValueError('Missing source for digital pages.')
-        return build_book(((scan_rows(page, mode), True) for page in recognized), as_text)
+        return build_book(((scan_rows(page, mode), True) for page in recognized), as_text, report)
     with pdf.open(stream=data, filetype='pdf') as doc:
         if doc.needs_pass:
             raise ValueError('Unlock the password-protected PDF first.')
@@ -272,30 +282,52 @@ def convert(data, mode='auto', lang='eng', as_text=False, recognized=None):
                     yield scan_rows(recognized[i], mode), True
                 else:
                     yield extract(page, mode, lang)
-        return build_book(pages(), as_text)
+        return build_book(pages(), as_text, report)
 
 
-def build_book(pages, as_text):
+def build_book(pages, as_text, report=False):
     book = Workbook()
     book.remove(book.active)
     scanned, empty, total = [], [], 0
+    rolls = []
+    stats = {}
     for number, (rows, used_ocr) in enumerate(pages, 1):
         if used_ocr:
             scanned.append(number)
         if not rows:
             empty.append(number)
         total += len(rows)
-        if rows and rows[0] == HEADERS:
-            sheet = book.create_sheet(f'Voters {number}')
-            write_sheet(sheet, rows, as_text)
-            sheet.auto_filter.ref = sheet.dimensions
-        else:
+        roll = rows if isinstance(rows, VoterRows) else table_roll(rows)
+        if roll:
+            rolls.append(roll)
+        elif not rolls:
             write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
-    if not total:
+    if rolls:
+        book = Workbook()
+        sheet = book.active
+        sheet.title = 'Voters'
+        rows = reconcile(rolls)
+        write_sheet(sheet, rows, as_text)
+        sheet.auto_filter.ref = sheet.dimensions
+        for col, width in zip('ABCDEFG', (14, 20, 42, 42, 23, 11, 14)):
+            sheet.column_dimensions[col].width = width
+        warning = PatternFill('solid', fgColor='FFF0A6')
+        for values, row in zip(rows[1:], sheet.iter_rows(min_row=2)):
+            for i in rows.flags.get(id(values), set()):
+                row[i].fill = warning
+            for i in (1, 4):
+                row[i].number_format = '@'
+        total = len(rows)-1
+        stats = {'X-Voters': str(total),
+                 'X-Excluded': str(sum(len(page.excluded) for page in rolls)),
+                 'X-Review': str(sum(bool(rows.flags[id(row)]) for row in rows[1:]))}
+        empty = []
+    if not total and not rolls:
         raise ValueError('No readable text found. Check the document and OCR language.')
     out = io.BytesIO()
     book.save(out)
-    return out.getvalue(), len(book.sheetnames), total, scanned, empty
+    result = out.getvalue(), len(book.sheetnames), total, scanned, empty
+    return (*result, stats) if report else result
 
 
 def sample():

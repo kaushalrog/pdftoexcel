@@ -10,7 +10,7 @@
 <body>
 <header><nav><a href="/" class="brand"><svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="10" fill="#07845c"/><path d="M8 11l9-5 9 5-9 5z" fill="white"/><path d="M8 17l9 5 9-5M8 23l9 5 9-5" fill="none" stroke="#bffbe2" stroke-width="2.6" stroke-linecap="round"/></svg>Sheetlift</a>
 <button id="help">How it works</button>
-<a class="roll" href="/static/rolls.html" title="Electoral Roll Converter · Review Screen">Electoral rolls ↗</a>
+<a class="roll" href="/static/rolls.html" title="Electoral Roll Converter · Review Screen">Advanced roll review ↗</a>
 </nav></header>
 <main>
 <h1>PDF to <span>Excel</span></h1>
@@ -43,8 +43,9 @@
 <p class="demo">No PDF handy? <button id="sample">Try a sample PDF →</button></p>
 </main>
 <dialog><form method="dialog"><button aria-label="Close">×</button></form><h2>How it works</h2>
-<p>Choose a PDF or drop it onto the converter. Each page gets its own worksheet. Download the Excel file when it’s ready.</p>
-<p>Auto-detect reads embedded text first and uses OCR on pages without text. Use Force OCR for scans with a partial text layer. Choose Text lines for prose.</p>
+<p>Choose a PDF or drop it onto the converter. Recognized electoral rolls use a single Voters sheet. Other PDFs get one worksheet per page. Download the Excel file when it’s ready.</p>
+<p>Auto-detect combines English voter cards, excludes detected deletions and leaves Father Name blank for other relations. Check highlighted cells against the PDF.</p>
+<p>For ordinary documents, auto-detect reads embedded text first and uses OCR on pages without text. Use Force OCR for scans with a partial text layer. Choose Text lines for prose.</p>
 <p>Check the result against your PDF, especially scans, merged cells and complex layouts. Use Keep as text for identifiers and exact number formatting.</p>
 <p>English scans can run in parallel on your device. Recognized text and positions go to the server to make the workbook. Mixed PDFs, other languages and fallback conversions upload the PDF. No conversion history is saved. The electoral roll tool has a separate review and storage workflow.</p><p><a href="https://github.com/kaushalrog/pdftoexcel">Source code</a> · <a href="/static/engines/mupdf-license.txt">MuPDF license</a> · <a href="/static/engines/tesseract-license.txt">Tesseract license</a></p></dialog>
 </body></html>

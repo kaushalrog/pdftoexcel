@@ -95,6 +95,14 @@ async function convert(pdf) {
       (pagesRead ? ' · Device OCR' : '') +
       (scans ? ' · Check OCR results on ' + scans + ' page(s).' : '') +
       (empty ? ' No text on pages ' + empty + '.' : '');
+    if (res.headers.has('X-Voters')) {
+      const review = Number(res.headers.get('X-Review'));
+      el('detail').textContent = 'Voters · ' + rows + ' active · ' + res.headers.get('X-Excluded') +
+        ' marked for deletion · 1 sheet · 7 columns · ' +
+        ((performance.now()-start)/1000).toFixed(1) + ' s' +
+        (review ? ' · Check yellow cells in ' + review + ' rows.' : '') +
+        (scans ? ' Verify OCR against the roll.' : '');
+    }
     primary.querySelector('span').textContent = 'Download Excel';
     primary.querySelector('svg').style.transform = 'rotate(180deg)';
     el('limit').hidden = true;

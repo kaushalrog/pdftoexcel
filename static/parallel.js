@@ -37,7 +37,7 @@ async function scanInBrowser(pdf, mode, progress) {
       let reader;
       while (next<count) {
         const index=next++;
-        const result = rendering.then(()=>send(renderer,{index,force:mode==='ocr'}));
+        const result = rendering.then(()=>send(renderer,{index,force:mode==='ocr',detectRoll:mode!=='lines'}));
         rendering=result.then(()=>{},()=>{});
         const page=await result;
         if (page) {

@@ -1,16 +1,32 @@
 import * as pdf from './engines/mupdf.js';
 
-export function raster(doc, index, force) {
+import {findCards} from './roll-grid.mjs';
+
+export function raster(doc, index, force, detectRoll=true) {
   const page = doc.loadPage(index);
   try {
-    if (!force) {
-      const text = page.toStructuredText();
-      try { if (text.asText().trim()) return null; }
-      finally { text.destroy(); }
-    }
+    const text = page.toStructuredText();
+    let content;
+    try { content = text.asText().trim(); }
+    finally { text.destroy(); }
     const [x,y,r,b] = page.getBounds();
     const w = r-x, h = b-y;
     const draw = s => page.toPixmap(pdf.Matrix.scale(s,s),pdf.ColorSpace.DeviceGray,false);
+    // Optical text layers can omit the serial boxes or the deletion stamp.
+    const rollHint = /assembly constituency|electoral roll|section no and name|list of (additions|deletions)/i.test(content)
+      || (content.match(/house number/gi)||[]).length >= 2;
+    if (detectRoll && (!content || rollHint || force) && h>w) {
+      const grid = draw(1224 / Math.max(w,h/2,1));
+      try {
+        const gray = new Uint8Array(grid.getPixels());
+        const cards = findCards(gray,grid.getWidth(),grid.getHeight());
+        if (cards.length && (rollHint || cards.length>=2)) {
+          return {width:grid.getWidth(),height:grid.getHeight(),gray,cards,
+                  deletions:/list of deletions/i.test(content.slice(0,500))};
+        }
+      } finally { grid.destroy(); }
+    }
+    if (!force && content) return null;
     const probe = draw(480 / Math.max(w,h,1));
     const bytes = probe.getPixels();
     let sum = 0;
@@ -33,7 +49,7 @@ if (typeof self !== 'undefined') {
         if (doc.needsPassword() || doc.countPages() > 300) throw Error('Unsupported PDF');
         self.postMessage(doc.countPages());
       } else {
-        const page = raster(doc,data.index,data.force);
+        const page = raster(doc,data.index,data.force,data.detectRoll);
         self.postMessage(page, page ? [page.gray.buffer] : []);
       }
     } catch (err) { self.postMessage({error:err.message}); }
