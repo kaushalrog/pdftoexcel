@@ -584,7 +584,8 @@ def glyph_problem(kind: str, v: str, crops: list) -> str:
 
 def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[str, str]],
            old_value: str = "", old_resolved: bool = False, name_value: Optional[str] = None,
-           crops: Optional[list] = None, base_crops: Optional[list] = None) -> Tuple[Optional[str], str]:
+           crops: Optional[list] = None, base_crops: Optional[list] = None,
+           serial_range: Optional[Tuple[int, int]] = None) -> Tuple[Optional[str], str]:
     """
     Decision rules for one attempt:
     - Tesseract and RapidOCR must produce the same valid value from THIS attempt's crop (two reads of one
@@ -594,17 +595,25 @@ def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[st
     """
     from src.engine import card_reader as CR
 
+    def valid(x: str) -> bool:
+        # a serial outside the first page's start..end range cannot be right
+        if not CR.is_valid(kind, x):
+            return False
+        return not (kind == "serial" and serial_range and not serial_range[0] <= int(x) <= serial_range[1])
+
+    if kind == "serial" and serial_range:
+        new_reads = [(m, x if valid(x) else "") for m, x in new_reads]
     v = name_value if kind in NAME_KINDS else CR.consensus(kind, new_reads)
     if not v:
         return None, "Tesseract and RapidOCR do not agree"
     if kind == "gender":
         v = CR.gender_class(v) or v
-    if not CR.is_valid(kind, v):
+    if not valid(v):
         return None, "agreed value fails validation"
     fams: Dict[str, set] = {}
     for m, x in old_reads:
         x2 = CR.gender_class(x) if kind == "gender" else x
-        if CR.is_valid(kind, x2):
+        if valid(x2):
             fams.setdefault(x2, set()).add(_family(m))
     if any(x != v and len(f) >= 2 for x, f in fams.items()):
         return None, "conflicts with an earlier value read by both engines"
@@ -612,7 +621,7 @@ def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[st
         counts: Dict[str, int] = {}
         for m, x in old_reads:
             x2 = CR.gender_class(x) if kind == "gender" else x
-            if CR.is_valid(kind, x2) and x2 != v:
+            if valid(x2) and x2 != v:
                 counts[x2] = counts.get(x2, 0) + 1
         if any(n >= 2 for n in counts.values()):
             return None, "another value was read twice before"
@@ -865,8 +874,9 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             else:
                 new_reads, name_v = f, None
             old_reads = [tuple(x) for x in r["cell"]["reads"]]
+            rng = job.get("serial_range")
             v, why = decide(kind, new_reads, old_reads, r["cell"]["old_value"], r["cell"]["old_resolved"], name_v,
-                            crops=crops, base_crops=base_crops)
+                            crops=crops, base_crops=base_crops, serial_range=tuple(rng) if rng else None)
             r["attempts"].append({"method": m, "reads": [list(x) for x in new_reads], "result": ("accepted" if v else "rejected") + ": " + why})
             if v:
                 r["value"], r["method"] = v, m
@@ -944,6 +954,9 @@ def recover_cells(pdf: str, page_res: Dict[int, Dict[str, Any]], tasks: List[Tas
                             "rel_type": card.get("relation_type", "")})
     if not jobs:
         return
+    cover = next((r["cover"] for _, r in sorted(page_res.items()) if (r.get("cover") or {}).get("found")), None)
+    for job in jobs.values():
+        job["serial_range"] = [cover["start_serial"], cover["end_serial"]] if cover else None
     crop_dir = str(Path(out_dir) / "agent_crops")
     results = []
     n = min(max(1, workers), len(jobs))
