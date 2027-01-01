@@ -425,3 +425,10 @@ def test_house_value_missing_a_visible_hyphen_is_rejected():
     img = _text_img("5-2")
     assert "hyphen" in A.glyph_problem("house", "52", [img])
     assert A.glyph_problem("house", "5-2", [img]) == ""
+
+
+def test_agent_name_spacing_must_match_tesseract_line_reads():
+    c = _name_attempt([("rapid_ag_light_words", "Y . TESTNAME"), ("tess_ag_light_words", "Y . TESTNAME"),
+                       ("tess_ag_light", "Y .TESTNAME")],
+                      [("rapid", "Y . TESTNAME", []), ("tess", "Y . TESTNAME", [])])
+    assert A._name_value(c) is None
