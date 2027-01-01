@@ -440,3 +440,11 @@ def test_serial_confirmed_on_another_card_is_not_a_competitor():
     assert A.decide("serial", new, old, serial_range=(1, 248))[0] is None
     assert A.decide("serial", new, old, serial_range=(1, 248), taken_serials={"92"})[0] == "52"
     assert A.decide("serial", [("rapid_ag_psm7", "92"), ("tess_ag_psm7", "92")], [], taken_serials={"92"})[0] is None
+
+
+def test_agent_name_rejects_a_case_dispute():
+    c = _name_attempt([("rapid_ag_light_words", "Testkannaiah"), ("tess_ag_light_words", "Testkannaiah"),
+                       ("tess_ag_light", "Testkannaiah")],
+                      [("rapid", "Testkannaiah", []), ("tess", "Testkannaiah", [])])
+    assert A._name_value(c, [("tess", "TestKannaiah")]) is None
+    assert A._name_value(c, []) == "Testkannaiah"
