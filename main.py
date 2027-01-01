@@ -59,7 +59,7 @@ def edit(args) -> None:
 def main():
     configure_secure_logging()
     ap = argparse.ArgumentParser(description="Convert Electoral Roll PDFs into <pdf_name>_voters.xlsx (sheets Voters + Check).")
-    ap.add_argument("input_path", help="A roll PDF or a folder of PDFs")
+    ap.add_argument("input_path", nargs="?", default="", help="A roll PDF or a folder of PDFs")
     ap.add_argument("-o", "--output-dir", default=str(OUTPUT_DIR), help="Output folder (one sub-folder per PDF for a folder input)")
     ap.add_argument("--workers", type=int, default=default_workers(), help="Parallel page worker processes")
     ap.add_argument("--fail-on-unverified", action="store_true", help="Exit with code 2 if any roll is NOT VERIFIED")
@@ -75,7 +75,7 @@ def main():
         return
 
     src = Path(args.input_path)
-    if not src.exists():
+    if not args.input_path or not src.exists():
         console.print(f"[red]Input not found: {src}[/red]")
         sys.exit(1)
     pdfs = sorted(src.glob("*.pdf")) if src.is_dir() else [src]
