@@ -94,7 +94,7 @@
 
   const afterSave = (body) => {
     render(body.result);
-    if (body.workbook_written) status(`Saved ✓ ${body.message}`, "ok");
+    if (body.workbook_written) status(`✓ ${body.message}`, "ok");
     else status(`Saved ✓, but the workbook was not rewritten: ${body.message}`, "warn", true);
     if ($("rowQuery").value.trim()) findRows();
   };
