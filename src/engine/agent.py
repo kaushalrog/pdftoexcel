@@ -566,6 +566,9 @@ def glyph_problem(kind: str, v: str, crops: list) -> str:
         need = len([ch for ch in v if ch not in "-.,"])
         if glyphs > need:
             return f"image shows {glyphs} characters, value has {need}"
+        dashes = sum(hyphen_count(c) for c in crops)
+        if dashes > v.count("-"):
+            return f"image shows {dashes} hyphen(s), value has {v.count('-')}"
         words = O.split_words(crops[-1])
         if words and v[-1] in "1Il":
             s, e = words[-1]
@@ -580,6 +583,30 @@ def glyph_problem(kind: str, v: str, crops: list) -> str:
         if glyphs > len(v):
             return f"image shows {glyphs} digits, value has {len(v)}"
     return ""
+
+
+def hyphen_count(img, thr: int = 225) -> int:
+    """Short, flat, mid-height marks ('-') in a value crop (both engines dropped one: "5-2" read as "52")."""
+    import cv2
+    import numpy as np
+
+    from src.engine import ocr as O
+
+    inv = (img < thr).astype(np.uint8)
+    n, _, stats, cents = cv2.connectedComponentsWithStats(inv, connectivity=8)
+    comps = [(stats[k], cents[k]) for k in range(1, n) if stats[k][4] >= 2]
+    if not comps:
+        return 0
+    hmax = max(st[3] for st, _ in comps)
+    bodies = [st for st, _ in comps if st[3] >= 0.6 * hmax]
+    if not bodies:
+        return 0
+    top = min(st[1] for st in bodies)
+    bot = max(st[1] + st[3] for st in bodies)
+    band = max(1, bot - top)
+    return sum(1 for st, ce in comps
+               if st[3] <= 0.35 * hmax and st[2] >= 1.5 * st[3] and st[2] >= O.px(3)
+               and top + 0.3 * band <= ce[1] <= top + 0.75 * band)
 
 
 def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[str, str]],
