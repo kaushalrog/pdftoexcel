@@ -229,6 +229,14 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         rec = reconcile(cards, cover, summary)
         timings["rescan"] = time.perf_counter() - t0
 
+    # Human edits saved in this folder by an earlier run are put back first: the agent skips these cells and
+    # nothing below overwrites them (src/engine/human.py, human_edits.json).
+    from src.engine import human as HU
+
+    human_reapplied = HU.reapply_saved_edits(cards, out)
+    if human_reapplied["applied"]:
+        rec = reconcile(cards, cover, summary)
+
     # ---- Stage 3: re-verification agent (rule-based; re-reads only what failed) ----------------------
     agent_log: Dict[str, Any] = {}
     if use_agent:
@@ -251,14 +259,17 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         cards, cover, summary = assemble()
         confirm_serials_by_sequence(cards)
         seq_confirmed = sum(1 for c in cards if c["cells"]["serial"].get("how", "").endswith("printed sequence"))
+        if human_reapplied["saved"]:
+            human_reapplied = HU.reapply_saved_edits(cards, out)   # a page the agent replaced gets its edits back
         rec = reconcile(cards, cover, summary)
 
     # ---- Stage 4: write the one workbook, reopen it and verify (rewrite if it differs) ----------------
     t0 = time.perf_counter()
     emit("WRITE", 92, "Writing workbook...")
     xlsx = out / output_name(pdf)
+    human_log = HU.load_saved_edits(out)
     meta: Dict[str, Any] = {"pdf_name": pdf.name, "agent": agent_summary(agent_log, cards),
-                            "suggestions": AG.deleted_readded_suggestions(cards)}
+                            "suggestions": AG.deleted_readded_suggestions(cards), "human_edits": human_log}
     written, reopen, rewrites = export_workbook(xlsx, cards, rec, cover, summary, meta)
     timings["write_excel_and_verify"] = time.perf_counter() - t0
     if agent_log:
@@ -307,9 +318,12 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         "rescans": rescan_log,
         "agent_log": agent_log,
         "unresolved": written["unresolved"],
+        "human_edit_log": human_log,
+        "human_edits_reapplied": human_reapplied,
+        "workbook_stale": False,
         "cards": cards,
     }
-    (out / "run_log.json").write_text(json.dumps(log, indent=1, default=str), encoding="utf-8")
+    HU.atomic_write_text(out / "run_log.json", json.dumps(log, indent=1, default=str))
     emit("DONE", 100, f"{rec['verdict']}: {counts['rows']} rows ({counts['active']} Active, {counts['deleted']} Deleted), "
                       f"{yellow_cells} yellow cells")
     return {**summary_out, "cards": cards, "checks": rec["checks"], "summary": summary}
