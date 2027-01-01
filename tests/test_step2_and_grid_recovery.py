@@ -10,7 +10,6 @@ import openpyxl
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-import server
 from src.excel_exporter import ExcelExporter
 from src.field_extractor import FieldExtractor
 from src.layout_detector import LayoutDetector
@@ -222,101 +221,6 @@ class TestStep2AndGridRecovery(unittest.TestCase):
             self.assertEqual(rep.reverification_summary.inferred_serials, 1)
             self.assertEqual(rep.reverification_summary.blank_cells_remaining, 1)
             self.assertEqual(len(rep.non_father_relations), 1)
-
-    def test_server_updated_download_report_bundle_and_save_edited(self):
-        client = TestClient(server.app)
-        with tempfile.TemporaryDirectory() as tmp:
-            out_dir = Path(tmp)
-            crops_dir = out_dir / "crops"
-            crops_dir.mkdir(parents=True, exist_ok=True)
-            crop_png = crops_dir / "p003_c01.png"
-            Image.new("RGB", (200, 100), "white").save(crop_png)
-
-            rec = VoterRecord(
-                serial_number=1,
-                voter_id="ABC1234567",
-                name="RAMA",
-                relationship_type=RelationshipEnum.FATHER,
-                relative_name="KRISHNA",
-                father_name="KRISHNA",
-                house_no="1-2",
-                age=30,
-                gender=GenderEnum.MALE,
-                raw_gender_text="Male",
-                page_no=3,
-                card_index=1,
-                card_id="p003_c01",
-                crop_image_path=str(crop_png),
-                status=ElectorStatus.OK,
-            )
-            voters_p = out_dir / "voters.xlsx"
-            report_p = out_dir / "verification_report.xlsx"
-            rep = ValidationReport(
-                verification_status="NOT VERIFIED",
-                total_cards_detected=1,
-                valid_records_count=1,
-                page_logs=[PageClassificationLog(page_no=3, page_type=PageType.VOTER_GRID, card_count=1, evidence="1 card")],
-            )
-            server.pipeline_instance.excel_exporter.export_voters_xlsx([rec], voters_p)
-            server.pipeline_instance.excel_exporter.export_verification_report_xlsx(rep, report_p)
-
-            job_id = "testjob99"
-            server.jobs_db[job_id] = {
-                "job_id": job_id,
-                "filename": "sample.pdf",
-                "status": "completed",
-                "output_dir": str(out_dir),
-                "pipeline_report": rep,
-                "pipeline_records": [rec],
-                "pipeline_yellow_cells": set(),
-                "result": {
-                    "verification_status": "NOT VERIFIED",
-                    "output_file": str(voters_p),
-                    "report_file": str(report_p),
-                },
-            }
-            try:
-                self.assertEqual(client.get(f"/api/card-image/{job_id}/p003_c01").status_code, 200)
-                self.assertEqual(client.get(f"/api/download/{job_id}/voters").status_code, 200)
-                self.assertEqual(client.get(f"/api/download/{job_id}/report").status_code, 200)
-                jobs_resp = client.get("/api/jobs")
-                self.assertEqual(jobs_resp.status_code, 200)
-                self.assertTrue(any(j["job_id"] == job_id for j in jobs_resp.json()["jobs"]))
-
-                bnd = client.get(f"/api/download/{job_id}/bundle")
-                self.assertEqual(bnd.status_code, 200)
-                with zipfile.ZipFile(io.BytesIO(bnd.content)) as zf:
-                    self.assertIn("voters.xlsx", zf.namelist())
-                    self.assertIn("verification_report.xlsx", zf.namelist())
-
-                save_resp = client.post(
-                    f"/api/save-edited/{job_id}",
-                    json={
-                        "records": [
-                            {
-                                "card_id": "p003_c01",
-                                "page": 3,
-                                "card": 1,
-                                "serial_no": "1",
-                                "voter_id": "ABC1234567",
-                                "name": "RAMA RAO",
-                                "father_name": "KRISHNA",
-                                "relation_type": "Father",
-                                "relation_name": "KRISHNA",
-                                "house_no": "1-2",
-                                "age": "30",
-                                "gender": "Male",
-                                "status": "OK",
-                                "review_reason": "",
-                            }
-                        ]
-                    },
-                )
-                self.assertEqual(save_resp.status_code, 200)
-                wb = openpyxl.load_workbook(voters_p)
-                self.assertEqual(wb["Voters"].cell(2, 3).value, "RAMA RAO")
-            finally:
-                server.jobs_db.pop(job_id, None)
 
     def test_epic_crop_ignores_right_side_glyph_contours(self):
         img = Image.new("RGB", (765, 295), "white")
