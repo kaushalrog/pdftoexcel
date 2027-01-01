@@ -7,7 +7,7 @@ from typing import Tuple
 class VoterIDValidator:
     """
     Validates ECI EPIC Voter ID format without modifying or guessing look-alike characters.
-    Standard format is 3 uppercase letters followed by 7 digits (e.g. WWB1222660).
+    Standard format is 3 uppercase letters followed by 7 digits (e.g. ABC1234567).
     Older formats (e.g. AP/07/054/012345) are flagged for review and left unchanged.
     """
 
