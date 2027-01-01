@@ -796,26 +796,34 @@ class PageCardReader:
 
     # ---- value crops -----------------------------------------------------------------------
     @staticmethod
-    def _value_crop(det: np.ndarray, line: Dict, c0: int, c1: int, extend_right: bool, right_limit: Optional[float]) -> Tuple[Optional[np.ndarray], bool, int]:
+    def _value_crop(det: np.ndarray, line: Dict, c0: int, c1: int, extend_right: bool, right_limit: Optional[float],
+                    pad_y: int = 0, wide: bool = False) -> Tuple[Optional[np.ndarray], bool, int]:
         """
         Crop the pixels of a value. Returns (crop, ink_beyond_ocr, image_word_count).
         `ink_beyond_ocr` is True when ink continues right of the last OCR'd character (a dropped
         trailing letter), which forces a re-read.
+        `pad_y` adds rows above/below; `wide` (agent) starts a little left of the OCR'd value instead of at the
+        image colon and always runs to the card's right edge.
         """
         x0, x1, _ = _char_range_to_x(line, c0, c1)
         if x0 is None:
             return None, False, 0
         h, w = det.shape
-        y0 = max(0, int(line["y0"]) - 2)
-        y1 = min(h, int(np.ceil(line["y1"])) + 3)
+        y0 = max(0, int(line["y0"]) - 2 - pad_y)
+        y1 = min(h, int(np.ceil(line["y1"])) + 3 + pad_y)
         left = max(0, int(x0) - 2)
+        if wide:
+            left = max(0, int(x0) - O.px(8))
+            extend_right, right_limit = True, right_limit
         # Start right after the label's colon as seen in the IMAGE (OCR often misreads or fuses it)
         # (nearest colon to the LEFT of the OCR'd start: Tesseract's word box can begin a glyph late, e.g. the box
         # of "MSAMPLEKAR" started at the S, which hid the space after "M")
         colons = O.find_colons(det[y0:y1, :])
         near = [cx for cx in colons if cx[1] <= x0 + O.px(10) and (x0 - cx[1]) <= O.px(60)]
-        if near:
+        if near and not wide:
             left = near[-1][1] + 1
+        elif near and wide:
+            left = max(left, near[-1][1] + 1)   # never include the colon itself ("6" read from ": 5")
         if right_limit is not None:
             right = min(w, int(right_limit))
         elif extend_right:
