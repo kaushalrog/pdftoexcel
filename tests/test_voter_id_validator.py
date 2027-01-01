@@ -10,9 +10,9 @@ class TestVoterIDValidator(unittest.TestCase):
         self.validator = VoterIDValidator()
 
     def test_valid_standard_epic(self):
-        ok, preserved, reason = self.validator.validate_epic("WWB1222660")
+        ok, preserved, reason = self.validator.validate_epic("ABC1234567")
         self.assertTrue(ok)
-        self.assertEqual(preserved, "WWB1222660")
+        self.assertEqual(preserved, "ABC1234567")
         self.assertEqual(reason, "")
 
     def test_no_autocorrection_for_lookalikes(self):
