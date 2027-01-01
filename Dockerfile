@@ -1,3 +1,8 @@
+FROM node:22-slim AS engines
+WORKDIR /build/browser-ocr
+COPY browser-ocr/package.json browser-ocr/install.sh ./
+RUN npm install --ignore-scripts --no-fund --no-audit && sh install.sh
+
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -33,6 +38,9 @@ COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
+COPY --from=engines /build/static/engines static/engines
+RUN cp /usr/share/tesseract-ocr/*/tessdata/eng.traineddata static/engines/eng.traineddata && \
+    gzip -k static/engines/*.wasm static/engines/eng.traineddata
 
 RUN useradd --create-home converter && mkdir -p uploads jobs_output && chown converter:converter uploads jobs_output
 USER converter

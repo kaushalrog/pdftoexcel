@@ -18,3 +18,9 @@ checkpoints/
 .DS_Store
 .vscode/
 .idea/
+
+static/engines/
+browser-ocr/node_modules/
+*.xlsx
+*.pdf
+*.xls

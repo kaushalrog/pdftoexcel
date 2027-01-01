@@ -143,23 +143,30 @@ def layout(words, lines_only=False, scanned=False):
     return result
 
 
+def scan_rows(words, mode):
+    if mode != 'lines' and words:
+        cards = card_rows(words)
+        if cards:
+            return cards
+    blocks = {}
+    for w in words:
+        blocks.setdefault(w[5], []).append(w)
+    top = blocks.pop(-1, [])
+    bottom = blocks.pop(-2, [])
+    return [row for block in [top, *blocks.values(), bottom]
+            for row in layout(block, mode == 'lines', scanned=True)]
+
+
 def extract(page, mode, lang):
     words = page.get_text("words") if mode != 'ocr' else []
     scanned = mode == 'ocr' or (not words and mode != 'digital')
     if scanned:
         words = ocr(page, lang)
+        return scan_rows(words, mode), True
     if mode != 'lines' and words:
         cards = card_rows(words)
         if cards:
-            return cards, scanned
-    if scanned:
-        blocks = {}
-        for w in words:
-            blocks.setdefault(w[5], []).append(w)
-        top = blocks.pop(-1, [])
-        bottom = blocks.pop(-2, [])
-        return [row for block in [top, *blocks.values(), bottom]
-                for row in layout(block, mode == 'lines', scanned=True)], True
+            return cards, False
     if mode == 'lines' or not words:
         return layout(words, True), False
     # Avoid table detection overhead on plain text and borderless reports.
@@ -246,28 +253,44 @@ def write_sheet(sheet, rows, as_text):
     sheet.freeze_panes = 'A2'
 
 
-def convert(data, mode='auto', lang='eng', as_text=False):
-    book = Workbook()
-    book.remove(book.active)
-    scanned, empty, total = [], [], 0
+def convert(data, mode='auto', lang='eng', as_text=False, recognized=None):
+    """Use supplied OCR for scanned pages and the original PDF for digital pages."""
+    if recognized is not None and data is None:
+        if not all(page is not None for page in recognized):
+            raise ValueError('Missing source for digital pages.')
+        return build_book(((scan_rows(page, mode), True) for page in recognized), as_text)
     with pdf.open(stream=data, filetype='pdf') as doc:
         if doc.needs_pass:
             raise ValueError('Unlock the password-protected PDF first.')
         if not 1 <= len(doc) <= 300:
             raise ValueError('Choose a PDF with 1–300 pages.')
-        for number, page in enumerate(doc, 1):
-            rows, used_ocr = extract(page, mode, lang)
-            if used_ocr:
-                scanned.append(number)
-            if not rows:
-                empty.append(number)
-            total += len(rows)
-            if rows and rows[0] == HEADERS:
-                sheet = book.create_sheet(f'Voters {number}')
-                write_sheet(sheet, rows, as_text)
-                sheet.auto_filter.ref = sheet.dimensions
-            else:
-                write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
+        if recognized is not None and len(doc) != len(recognized):
+            raise ValueError('Page count mismatch.')
+        def pages():
+            for i, page in enumerate(doc):
+                if recognized is not None and recognized[i] is not None:
+                    yield scan_rows(recognized[i], mode), True
+                else:
+                    yield extract(page, mode, lang)
+        return build_book(pages(), as_text)
+
+
+def build_book(pages, as_text):
+    book = Workbook()
+    book.remove(book.active)
+    scanned, empty, total = [], [], 0
+    for number, (rows, used_ocr) in enumerate(pages, 1):
+        if used_ocr:
+            scanned.append(number)
+        if not rows:
+            empty.append(number)
+        total += len(rows)
+        if rows and rows[0] == HEADERS:
+            sheet = book.create_sheet(f'Voters {number}')
+            write_sheet(sheet, rows, as_text)
+            sheet.auto_filter.ref = sheet.dimensions
+        else:
+            write_sheet(book.create_sheet(f'Page {number}'), rows, as_text)
     if not total:
         raise ValueError('No readable text found. Check the document and OCR language.')
     out = io.BytesIO()

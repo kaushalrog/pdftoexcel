@@ -69,7 +69,19 @@ async function convert(pdf) {
     }
     if (pdf.size > 50*1024*1024) throw Error('Maximum PDF size is 50 MB.');
     const form = new FormData();
-    form.append('file', pdf);
+    let pagesRead;
+    if (el('lang').value === 'eng') {
+      try {
+        pagesRead = await scanInBrowser(pdf, el('mode').value, message=>el('detail').textContent=message);
+      } catch (error) {
+        el('detail').textContent = 'Using server OCR for this file…';
+      }
+    }
+    if (pagesRead) {
+      form.append('scans', new Blob([JSON.stringify(pagesRead)], {type:'application/json'}), 'words.json');
+      el('detail').textContent = 'Building your Excel workbook…';
+    }
+    if (!pagesRead || pagesRead.includes(null)) form.append('file', pdf);
     const query = new URLSearchParams({mode:el('mode').value,lang:el('lang').value,as_text:el('format').value});
     const res = await fetch('/api/workbook?' + query, {method:'POST',body:form});
     if (!res.ok) throw Error((await res.json()).detail || 'Conversion failed.');
@@ -80,6 +92,7 @@ async function convert(pdf) {
     el('title').textContent = filename;
     el('detail').textContent = pages + (pages === '1'?' sheet':' sheets') + ' · ' + rows + ' rows · ' +
       ((performance.now()-start)/1000).toFixed(2) + ' s' +
+      (pagesRead ? ' · Device OCR' : '') +
       (scans ? ' · Check OCR results on ' + scans + ' page(s).' : '') +
       (empty ? ' No text on pages ' + empty + '.' : '');
     primary.querySelector('span').textContent = 'Download Excel';

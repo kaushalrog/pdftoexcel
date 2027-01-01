@@ -57,3 +57,6 @@ scratch_*.py
 *.jpeg
 *.log
 *.tmp
+
+static/engines/
+browser-ocr/node_modules

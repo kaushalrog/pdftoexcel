@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sheetlift · PDF to Excel</title>
 <link rel="stylesheet" href="/static/home.css">
+<script defer src="/static/parallel.js"></script>
 <script defer src="/static/home.js"></script>
 </head>
 <body>
@@ -45,5 +46,5 @@
 <p>Choose a PDF or drop it onto the converter. Each page gets its own worksheet. Download the Excel file when it’s ready.</p>
 <p>Auto-detect reads embedded text first and uses OCR on pages without text. Use Force OCR for scans with a partial text layer. Choose Text lines for prose.</p>
 <p>Check the result against your PDF, especially scans, merged cells and complex layouts. Use Keep as text for identifiers and exact number formatting.</p>
-<p>General conversion runs on this server without a saved conversion history. The electoral roll tool has a separate review and storage workflow.</p></dialog>
+<p>English scans can run in parallel on your device. Recognized text and positions go to the server to make the workbook. Mixed PDFs, other languages and fallback conversions upload the PDF. No conversion history is saved. The electoral roll tool has a separate review and storage workflow.</p><p><a href="https://github.com/kaushalrog/pdftoexcel">Source code</a> · <a href="/static/engines/mupdf-license.txt">MuPDF license</a> · <a href="/static/engines/tesseract-license.txt">Tesseract license</a></p></dialog>
 </body></html>

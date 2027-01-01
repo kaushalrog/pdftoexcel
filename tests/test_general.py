@@ -73,3 +73,31 @@ def test_card_grid_becomes_records():
     assert sheet.max_row == 5 and sheet.max_column == 7
     for i, row in enumerate(list(sheet.values)[1:]):
         assert row == (i+1, f'XYZ765432{i}', 'Test Person', 'Test Parent', '134', 38, 'Female')
+
+
+def test_device_ocr_preserves_page_order_and_handles_mixed_input():
+    import json
+    words = [[20, 20, 90, 35, "00145", 0], [240, 20, 300, 35, "21", 0]]
+    with TestClient(app) as client:
+        def post(pages, data=None):
+            files = {"scans": ("text.json", json.dumps(pages))}
+            if data:
+                files["file"] = ("test.pdf", data)
+            return client.post("/api/workbook", files=files)
+
+        res = post([words, [], words])
+        assert res.status_code == 200
+        assert res.headers['X-Empty'] == '2'
+        assert res.headers['X-OCR'] == '3'
+        book = load_workbook(BytesIO(res.content))
+        assert book['Page 3']['A1'].value == '00145'
+        assert book['Page 1']['B1'].value == 21
+        assert post([None]).status_code == 422
+        assert post([words, None], sample()).status_code == 422
+        assert post([[[4, 3, 2, 1, 'bad', 0]]]).status_code == 400
+        with pdf.open(stream=sample()) as doc:
+            doc.new_page()
+            res = post([None, words], doc.tobytes())
+        book = load_workbook(BytesIO(res.content))
+        assert book['Page 1']['B2'].value == '00421'
+        assert book['Page 2']['B1'].value == 21
