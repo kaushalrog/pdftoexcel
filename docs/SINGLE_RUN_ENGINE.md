@@ -65,10 +65,10 @@ native library is pinned to one thread per worker (`OMP_THREAD_LIMIT=1`, `OMP_NU
 - **Names — letters from both engines, spaces from the image**: words are split on measured ink gaps
   (Booth 23: letter gaps 1–2 px, word spaces 3–6 px at native resolution). ≥4 px is a space; 3 px is a space
   unless the next word starts with a dot. A dot is read with the word before it; a space goes *before* the dot
-  only if the letter→dot gap is ≥4 px (`R .RAMURTHI` is 5|1 px, `P.CHENGAIAH` 2|1 px). If a line read sees a
+  only if the letter→dot gap is ≥4 px (`R .TESTMURTI` is 5|1 px, `P.SAMPLAIAH` 2|1 px). If a line read sees a
   space where the image shows no split, the spacing is ambiguous and nothing is accepted.
 - **A word read is discarded** when the image shows a dot at either end that the read lacks, or more separate
-  glyphs than the read has letters (a dropped letter: `BRAMHANAPALL` for `BRAMHANAPALLI`).
+  glyphs than the read has letters (a dropped letter: `EXAMPLEPALL` for `EXAMPLEPALLI`).
 - **Bare strokes**: `I`, `l`, `1`, `|`, `!` are the same vertical bar in this font. Both engines must see a bar
   there and one must read a letter; `I` vs `l` is decided only inside an all-capitals word (`PI.` not `Pl.`).
 - **Gender**: a read within one letter of exactly one of `Male` / `Female` / `Third Gender` (and further from the
@@ -105,8 +105,8 @@ Errors:
 1. The label regex consumed `| ! . #` after `Name:` — exactly how OCR renders an initial `I`/`I.` — so
    initials such as `PI.` / `I.` were stripped. The agent's normaliser also stripped a trailing `|`.
 2. RapidOCR drops one of two identical adjacent characters when a crop is dense (CTC collapse:
-   `WWB0851550` → `WWB085150`) and sometimes a trailing thin `I`.
-3. Spaces were re-inserted from RapidOCR character boxes and were often dropped (`GEETHAE`).
+   `ABC1233550` → `ABC123350`) and sometimes a trailing thin `I`.
+3. Spaces were re-inserted from RapidOCR character boxes and were often dropped (`SITARAE`).
 4. Two Tesseract variants agreeing counted as consensus, though both miss the same spaces and `I`s.
 5. Value crops started where OCR *thought* the label ended, so they often included the colon
    (`: 5` read as `6`, `: C` as `et C`).
