@@ -69,3 +69,9 @@ scratch_*.py
 *.pt
 *.onnx
 /voter-extractor/
+
+# per-job files hold voter data wherever -o points (never commit)
+run_log.json
+human_edits.json
+job.json
+*.json.tmp
