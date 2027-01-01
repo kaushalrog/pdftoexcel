@@ -2,28 +2,35 @@
 
 Extraction, rescan, the re-verification agent, count reconciliation and the reverse check of the written
 workbook all run inside `src.engine.run.run_single_pdf`; logs stay on disk as JSON (`run_log.json`).
-Cells that stay yellow can be fixed by a person (POST /api/edit/{job_id}); the same workbook is rewritten.
+
+Every job lives in its own folder `jobs_output/<job_id>/` (`job.json`, `run_log.json`, `human_edits.json`, the
+workbook, crops), so a job survives a server restart and a page reload. Any cell of any row can be fixed by a
+person (POST /api/edit/{job_id}); the edit is saved to `human_edits.json` first and the same workbook is rewritten.
 """
 
+import json
+import re
 import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.engine.human import apply_edits
+from src.engine.human import JobNotFound, apply_edits, atomic_write_text, load_log, rewrite_workbook
+from src.engine.reconcile import COLUMNS
 from src.engine.run import run_single_pdf
 from src.review.router import router as review_v2_router
 from src.security import configure_secure_logging
 
 configure_secure_logging()
 
-app = FastAPI(title="Electoral Roll PDF to Excel", version="3.1.0")
+app = FastAPI(title="Electoral Roll PDF to Excel", version="3.1.1")
 app.include_router(review_v2_router)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
@@ -35,20 +42,32 @@ for _d in (STATIC_DIR, UPLOADS_DIR, JOBS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+NO_CACHE = {"Cache-Control": "no-store, max-age=0"}
+JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+JOB_KEYS = ("job_id", "filename", "status", "error", "pdf_path", "output_dir", "output_file", "samples", "created")
 jobs_db: Dict[str, Dict[str, Any]] = {}
 _run_lock = threading.Lock()  # one run at a time: each run already uses every worker process
 
 
 RESULT_KEYS = ("verdict", "rows", "active", "deleted", "active_male", "active_female", "active_third",
                "father_cards", "blank_father_on_father_cards", "yellow_cells", "unreadable_rows",
-               "missing_serials", "repeated_serials", "duplicate_epics_active", "timings_s", "cover", "agent")
+               "missing_serials", "repeated_serials", "duplicate_epics_active", "timings_s", "cover", "agent",
+               "workbook_stale")
+
+
+@app.exception_handler(Exception)
+async def _json_errors(request: Request, exc: Exception):
+    """Never answer with a bare 'Internal Server Error': the UI shows this message to the person."""
+    traceback.print_exc()
+    return JSONResponse({"ok": False, "detail": f"Server error: {type(exc).__name__}: {exc}"}, status_code=500)
 
 
 def _result_from(res: Dict[str, Any]) -> Dict[str, Any]:
     """UI view of a run (or of the run log after human edits)."""
     cards = res["cards"]
     out = {k: res.get(k) for k in RESULT_KEYS}
-    out["checks"] = res["checks"]
+    out["timings_s"] = out["timings_s"] or {}
+    out["checks"] = res.get("checks") or []
     out["output_name"] = Path(res["output_file"]).name
     out["human_edits"] = sum(len(c.get("human_edits") or {}) for c in cards)
     out["unresolved"] = [
@@ -57,6 +76,68 @@ def _result_from(res: Dict[str, Any]) -> Dict[str, Any]:
         for i, c in enumerate(cards) for col, why in c["unresolved"].items()
     ]
     return out
+
+
+# ---- job storage: jobs_output/<job_id>/job.json ----------------------------------------------------------------
+
+def _save_job(job: Dict[str, Any]) -> None:
+    out = Path(job["output_dir"])
+    out.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out / "job.json", json.dumps({k: job.get(k) for k in JOB_KEYS}, indent=1))
+
+
+def _crops_from(cards) -> Dict[str, Optional[str]]:
+    return {f"{c['page']}_{c['card_index']}": c.get("crop_path") for c in cards}
+
+
+def _load_job(job_id: str) -> Optional[Dict[str, Any]]:
+    """Rebuild a job from its folder (after a restart)."""
+    out = JOBS_DIR / job_id
+    meta_p, log_p = out / "job.json", out / "run_log.json"
+    if not meta_p.exists() and not log_p.exists():
+        return None
+    meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
+    job = {"job_id": job_id, "filename": meta.get("filename", ""), "status": meta.get("status", ""),
+           "error": meta.get("error"), "pdf_path": meta.get("pdf_path", ""), "output_dir": str(out),
+           "output_file": meta.get("output_file"), "samples": meta.get("samples") or [], "created": meta.get("created"),
+           "progress": {}, "result": None}
+    if log_p.exists() and job["status"] in ("", "completed"):
+        log = load_log(out)
+        if log.get("cards") is not None and log.get("output_file"):
+            job.update(status="completed", output_file=log["output_file"], result=_result_from(log),
+                       crops=_crops_from(log["cards"]), filename=job["filename"] or log.get("pdf", ""))
+            job["progress"] = {"stage": "DONE", "percentage": 100.0,
+                               "message": f"{log['verdict']}: {log['rows']} rows, {log['yellow_cells']} yellow cells"}
+    if job["status"] in ("queued", "processing"):
+        job.update(status="failed", error="The server restarted during this conversion. Upload the PDF again.")
+    if job["status"] == "failed":
+        job["progress"] = {"stage": "FAILED", "percentage": 0.0, "message": f"Failed: {job['error']}"}
+    return job
+
+
+def _get_job(job_id: str) -> Dict[str, Any]:
+    if not JOB_ID.match(job_id or ""):
+        raise HTTPException(status_code=404, detail="Job ID not found.")
+    job = jobs_db.get(job_id)
+    if job is None:
+        job = _load_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job ID not found.")
+        jobs_db[job_id] = job
+    return job
+
+
+def _completed_job(job_id: str) -> Dict[str, Any]:
+    job = _get_job(job_id)
+    if job["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Job is not completed yet.")
+    return job
+
+
+def _refresh(job: Dict[str, Any], log: Dict[str, Any]) -> None:
+    job["result"] = _result_from(log)
+    job["progress"] = {"stage": "DONE", "percentage": 100.0,
+                       "message": f"{log['verdict']}: {log['rows']} rows, {log['yellow_cells']} yellow cells"}
 
 
 def _run_job(job_id: str, approve_layout: bool = False):
@@ -69,6 +150,7 @@ def _run_job(job_id: str, approve_layout: bool = False):
         with _run_lock:
             job["status"] = "processing"
             job["started"] = time.time()
+            _save_job(job)
             res = run_single_pdf(job["pdf_path"], job["output_dir"], progress=progress, approve_layout=approve_layout)
         if str(res.get("verdict", "")).startswith("STOPPED"):
             # unknown layout: nothing exported until a person approves the sample pages
@@ -76,21 +158,25 @@ def _run_job(job_id: str, approve_layout: bool = False):
             job["result"] = {"verdict": res["verdict"], "samples": len(job["samples"])}
             job["status"] = "needs_approval"
             job["progress"] = {"stage": "STOPPED", "percentage": 100.0, "message": res["verdict"]}
+            _save_job(job)
             return
         cards = res["cards"]
         job["result"] = _result_from(res)
         job["output_file"] = res["output_file"]
-        job["crops"] = {f"{c['page']}_{c['card_index']}": c.get("crop_path") for c in cards}
+        job["crops"] = _crops_from(cards)
         job["status"] = "completed"
         job["progress"] = {"stage": "DONE", "percentage": 100.0,
                            "message": f"{res['verdict']}: {res['rows']} rows, {res['yellow_cells']} yellow cells"}
+        _save_job(job)
     except Exception as exc:  # surface the failure to the UI; the traceback goes to the server log
-        import traceback
-
         traceback.print_exc()
         job["status"] = "failed"
         job["error"] = str(exc)
         job["progress"] = {"stage": "FAILED", "percentage": job["progress"].get("percentage", 0), "message": f"Failed: {exc}"}
+        try:
+            _save_job(job)
+        except OSError:
+            pass
 
 
 @app.post("/api/convert")
@@ -106,73 +192,127 @@ async def start_conversion(file: UploadFile = File(...)):
     pdf_path.write_bytes(content)
     jobs_db[job_id] = {
         "job_id": job_id, "filename": Path(file.filename).name, "status": "queued",
-        "progress": {"stage": "QUEUED", "percentage": 0.0, "message": "Queued"},
+        "progress": {"stage": "QUEUED", "percentage": 0.0, "message": "Queued"}, "created": time.time(),
         "result": None, "error": None, "pdf_path": str(pdf_path), "output_dir": str(JOBS_DIR / job_id),
     }
+    _save_job(jobs_db[job_id])
     threading.Thread(target=_run_job, args=(job_id,), daemon=True).start()
     return JSONResponse({"job_id": job_id, "filename": jobs_db[job_id]["filename"], "status": "queued"})
 
 
 @app.get("/api/status/{job_id}")
-async def get_job_status(job_id: str):
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
-    return JSONResponse({k: job.get(k) for k in ("job_id", "filename", "status", "progress", "result", "error")})
+def get_job_status(job_id: str):
+    job = _get_job(job_id)
+    return JSONResponse({k: job.get(k) for k in ("job_id", "filename", "status", "progress", "result", "error")},
+                        headers=NO_CACHE)
 
 
 @app.get("/api/jobs")
-async def list_jobs():
-    items = [{"job_id": j["job_id"], "filename": j["filename"], "status": j["status"],
-              "verdict": (j.get("result") or {}).get("verdict")} for j in reversed(list(jobs_db.values()))]
-    return JSONResponse({"jobs": items[:25]})
+def list_jobs():
+    for p in JOBS_DIR.glob("*/job.json"):          # jobs from before a restart
+        if p.parent.name not in jobs_db and JOB_ID.match(p.parent.name):
+            try:
+                _get_job(p.parent.name)
+            except Exception:
+                continue
+    items = sorted(jobs_db.values(), key=lambda j: -(j.get("created") or 0))
+    return JSONResponse({"jobs": [{"job_id": j["job_id"], "filename": j["filename"], "status": j["status"],
+                                   "verdict": (j.get("result") or {}).get("verdict")} for j in items[:25]]})
 
 
 @app.get("/api/download/{job_id}")
-async def download(job_id: str):
-    """The one deliverable: `<pdf_name>_voters.xlsx` (sheets "Voters" and "Check")."""
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
-    if job["status"] != "completed":
-        raise HTTPException(status_code=400, detail="Job is not completed yet.")
+def download(job_id: str):
+    """The one deliverable: `<pdf_name>_voters.xlsx` (sheets "Voters" and "Check"), always the latest version."""
+    job = _completed_job(job_id)
+    try:
+        log = load_log(job["output_dir"])
+    except JobNotFound:
+        log = {}
+    if log.get("workbook_stale"):
+        # an earlier save could not replace the workbook (it was open in Excel): write it now
+        res = rewrite_workbook(job["output_dir"], log)
+        _refresh(job, res["log"])
+        if not res["workbook_written"]:
+            return JSONResponse({"ok": False, "detail": res["message"]}, status_code=409)
     path = Path(job["output_file"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="Workbook not found.")
-    return FileResponse(path, filename=path.name, media_type=XLSX_MIME)
+    return FileResponse(path, filename=path.name, media_type=XLSX_MIME, headers=NO_CACHE)
+
+
+def _edit_response(job: Dict[str, Any], res: Dict[str, Any]) -> JSONResponse:
+    _refresh(job, res["log"])
+    body = {"ok": True, "saved": True, "workbook_written": res["workbook_written"], "message": res["message"],
+            "applied": res.get("applied", []), "result": job["result"]}
+    return JSONResponse(body)
 
 
 @app.post("/api/edit/{job_id}")
-async def edit_cells(job_id: str, payload: Dict[str, Any] = Body(...)):
+def edit_cells(job_id: str, payload: Dict[str, Any] = Body(...)):
     """
-    Human fix for yellow cells: {"edits": [{"page", "card", "column", "value"}]}. Each edit is validated,
-    recorded as human-edited, reconciliation runs again and the same workbook is rewritten and re-verified.
+    Human fix of any cell of any row: {"edits": [{"page", "card", "column", "value", "mark"?}]}, rows addressed by
+    page and card index. mark: "value" (default), "blank" (the card prints nothing) or "unreadable" (stays yellow).
+    Edits are validated (all or nothing), saved to human_edits.json, reconciliation runs again and the same
+    workbook is rewritten and re-verified. 200 {saved, workbook_written, message, result}; 422 {errors}.
+    If the workbook is open in Excel the edit is still saved and workbook_written is false (retry: /api/rewrite).
     """
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
-    if job["status"] != "completed":
-        raise HTTPException(status_code=400, detail="Job is not completed yet.")
-    edits = payload.get("edits") or []
-    if not edits or not all(isinstance(e, dict) and {"page", "card", "column", "value"} <= set(e) for e in edits):
-        raise HTTPException(status_code=400, detail="Send edits as [{page, card, column, value}].")
-    with _run_lock:
+    job = _completed_job(job_id)
+    edits = payload.get("edits") if isinstance(payload, dict) else None
+    if not edits or not isinstance(edits, list) or not all(
+            isinstance(e, dict) and {"page", "card", "column"} <= set(e) and ("value" in e or e.get("mark")) for e in edits):
+        raise HTTPException(status_code=400, detail="Send edits as [{page, card, column, value, mark?}].")
+    bad_cols = sorted({str(e["column"]) for e in edits if e["column"] not in COLUMNS})
+    if bad_cols:
+        raise HTTPException(status_code=400, detail=f"Unknown column(s): {', '.join(bad_cols)}")
+    try:
         res = apply_edits(job["output_dir"], edits, who="web")
+    except JobNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     if not res["ok"]:
         return JSONResponse({"ok": False, "errors": res["errors"]}, status_code=422)
-    log = res["log"]
-    job["result"] = _result_from(log)
-    job["progress"] = {"stage": "DONE", "percentage": 100.0,
-                       "message": f"{log['verdict']}: {log['rows']} rows, {log['yellow_cells']} yellow cells"}
-    return JSONResponse({"ok": True, "applied": res["applied"], "result": job["result"]})
+    return _edit_response(job, res)
+
+
+@app.post("/api/rewrite/{job_id}")
+def rewrite(job_id: str):
+    """Retry writing the workbook after it was locked (close it in Excel first). Saved edits are kept."""
+    job = _completed_job(job_id)
+    return _edit_response(job, rewrite_workbook(job["output_dir"]))
+
+
+@app.get("/api/rows/{job_id}")
+def find_rows(job_id: str, q: str = "", limit: int = 20):
+    """
+    Find rows to edit (any row, yellow or not): q = a serial number, "page/card" (e.g. 3/1), a Voter ID or part
+    of a name. Returns the 9 workbook values, the yellow columns and the human-edited columns of each match.
+    """
+    job = _completed_job(job_id)
+    cards = load_log(job["output_dir"])["cards"]
+    q = (q or "").strip()
+    m = re.fullmatch(r"(\d+)\s*[/ ,]\s*(\d+)", q)
+    found = []
+    for i, c in enumerate(cards):
+        v = c["values"]
+        if m:
+            hit = c["page"] == int(m.group(1)) and c["card_index"] == int(m.group(2))
+        elif q.isdigit():
+            hit = v["Serial No"] == q
+        else:
+            ql = q.lower()
+            hit = bool(ql) and (ql in v["Voter ID"].lower() or ql in v["Name"].lower())
+        if hit:
+            found.append({"row": i + 2, "page": c["page"], "card": c["card_index"], "values": v,
+                          "relation_type": c.get("relation_type", ""), "yellow": c["unresolved"],
+                          "human_edited": sorted((c.get("human_edits") or {}).keys())})
+            if len(found) >= max(1, min(limit, 100)):
+                break
+    return JSONResponse({"rows": found, "columns": COLUMNS})
 
 
 @app.get("/api/sample/{job_id}/{n}")
-async def layout_sample(job_id: str, n: int):
+def layout_sample(job_id: str, n: int):
     """Sample page image shown when a file stopped on an unknown layout."""
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
+    job = _get_job(job_id)
     samples = job.get("samples") or []
     if not 0 <= n < len(samples) or not Path(samples[n]).exists():
         raise HTTPException(status_code=404, detail="Sample not found.")
@@ -180,25 +320,22 @@ async def layout_sample(job_id: str, n: int):
 
 
 @app.post("/api/approve/{job_id}")
-async def approve_layout(job_id: str):
+def approve_layout(job_id: str):
     """A person looked at the sample pages and approves extraction of this unknown layout."""
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
+    job = _get_job(job_id)
     if job["status"] != "needs_approval":
         raise HTTPException(status_code=400, detail="This job is not waiting for layout approval.")
     job["status"] = "queued"
     job["progress"] = {"stage": "QUEUED", "percentage": 0.0, "message": "Approved; extracting"}
+    _save_job(job)
     threading.Thread(target=_run_job, args=(job_id, True), daemon=True).start()
     return JSONResponse({"job_id": job_id, "status": "queued"})
 
 
 @app.get("/api/card-image/{job_id}/{page}/{card}")
-async def card_image(job_id: str, page: int, card: int):
-    """Card crop for checking an unresolved (yellow) cell against the original."""
-    job = jobs_db.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job ID not found.")
+def card_image(job_id: str, page: int, card: int):
+    """Card crop for checking a cell against the original."""
+    job = _get_job(job_id)
     p = (job.get("crops") or {}).get(f"{page}_{card}")
     if not p or not Path(p).exists():
         raise HTTPException(status_code=404, detail="Card image not found.")
