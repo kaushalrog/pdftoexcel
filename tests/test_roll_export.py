@@ -106,3 +106,12 @@ def test_second_read_confirms_punctuation_noise_but_preserves_initials():
     assert rows[1][2:4] == ['Test Case', 'Example A.']
     assert rows.flags[id(rows[1])] == {2, 3}
     assert grid_rows([dict(lines=lines, deleted=False)])[1][2] == 'Test Case.'
+
+
+def test_duplicate_serial_repair_with_unreadable_neighbor():
+    from src.card_rows import grid_rows
+    serials = list(map(str, range(11, 31)))
+    serials[2:4] = ['18', '1%']
+    rows = grid_rows([dict(lines=[s, 'ABC1234567'], deleted=False) for s in serials])
+    assert [r[0] for r in rows[1:]] == list(map(str, range(11, 31)))
+    assert 0 in rows.flags[id(rows[3])]

@@ -170,7 +170,12 @@ def grid_rows(cards, deletions=False):
             neighbors = (0 < index < len(cards)-1 and
                          str(offset+index-1) in (v[0] for v in pairs[index-1]) and
                          str(offset+index+1) in (v[0] for v in pairs[index+1]))
-            if row[0] != inferred and (0 in flags or not row[0] or len(row[0])<len(inferred)
+            # A second copy at its expected position is independent support
+            # even when an adjacent serial is unreadable.
+            other = int(row[0])-offset if row[0] else -1
+            duplicate = (0 <= other < len(cards) and other != index and
+                         pairs[other][0][0] == row[0] and support >= len(cards)*.8)
+            if row[0] != inferred and (duplicate or 0 in flags or not row[0] or len(row[0])<len(inferred)
                                        or neighbors or not offset <= int(row[0]) < offset+len(cards)):
                 row[0] = inferred
                 flags.add(0)
