@@ -118,6 +118,38 @@ def _write_check(ws, rec, cover, summary, unresolved_list, meta):
     r += 1
     meta["reopen_check_row"] = r  # filled in after the workbook is reopened and verified
 
+    ag = meta.get("agent")
+    if ag:
+        r += 2
+        ws.cell(r, 1, "Re-verification agent").font = bold
+        for label, val in (("Cells cleared (Tesseract and RapidOCR agree on a new crop)", ag.get("cleared", 0)),
+                           ("Values confirmed on re-read", ag.get("confirmed", 0)),
+                           ("Cells still yellow after up to 5 attempts", ag.get("still_yellow", 0)),
+                           ("Pages re-read and replaced", ag.get("pages_replaced", 0)),
+                           ("Agent time (s) / limit (s)", f"{ag.get('elapsed_s', 0)} / {ag.get('time_limit_s', 0)}"),
+                           ("Stopped early", ag.get("stopped", "") or "no")):
+            r += 1
+            ws.cell(r, 1, label)
+            ws.cell(r, 2, str(val))
+    sugg = meta.get("suggestions") or []
+    if sugg:
+        r += 2
+        ws.cell(r, 1, f"Suggestions ({len(sugg)}) - not applied, nothing was copied").font = bold
+        for s in sugg:
+            r += 1
+            ws.cell(r, 1, f"Voter ID {s['voter_id']}: Deleted serial {s['deleted_serial']}, Active serial {s['active_serial']}")
+            ws.cell(r, 5, s["note"])
+    edits = meta.get("human_edits") or []
+    if edits:
+        r += 2
+        ws.cell(r, 1, f"Human-edited cells ({len(edits)})").font = bold
+        for e in edits:
+            r += 1
+            ws.cell(r, 1, f"Serial {e['serial']} {e['column']}")
+            ws.cell(r, 2, str(e.get("old_value", "")))
+            ws.cell(r, 3, str(e["value"]))
+            ws.cell(r, 5, f"edited {e.get('at', '')}")
+
     r += 2
     ws.cell(r, 1, f"Unresolved cells ({len(unresolved_list)})").font = bold
     r += 1
