@@ -23,6 +23,8 @@ class LayoutDetector:
         min_aspect_ratio: float = 1.7,
         max_aspect_ratio: float = 3.4,
         min_ink_density: float = 0.008,
+        bin_threshold: int = 200,
+        min_border_support: float = 0.70,
     ):
         self.min_card_width_ratio = min_card_width_ratio
         self.max_card_width_ratio = max_card_width_ratio
@@ -31,6 +33,8 @@ class LayoutDetector:
         self.min_aspect_ratio = min_aspect_ratio
         self.max_aspect_ratio = max_aspect_ratio
         self.min_ink_density = min_ink_density
+        self.bin_threshold = bin_threshold
+        self.min_border_support = min_border_support
 
     def estimate_skew_angle(self, gray: np.ndarray) -> float:
         """
@@ -151,7 +155,7 @@ class LayoutDetector:
         page_h, page_w = gray.shape
 
         # Binary inverse for card borders, closing tiny 1-2px compression breaks
-        _, binary = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY_INV)
+        _, binary = cv2.threshold(gray, self.bin_threshold, 255, cv2.THRESH_BINARY_INV)
         close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, close_kernel, iterations=1)
 
@@ -174,7 +178,7 @@ class LayoutDetector:
                 continue
 
             # Must have rectangular border support on all 4 sides
-            if self._border_support(binary, (x, y, w, h)) < 0.70:
+            if self._border_support(binary, (x, y, w, h)) < self.min_border_support:
                 continue
 
             # Check interior ink density (not an empty frame)
