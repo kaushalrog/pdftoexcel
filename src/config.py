@@ -66,7 +66,7 @@ GRID_COLUMNS = 3
 MAX_GRID_ROWS = 10
 MAX_CARDS_PER_PAGE = 30
 
-# Deletion codes legend (standard ECI Form 20)
+# Deletion codes legend (ECI Electoral Roll)
 DELETION_CODE_LEGEND: Dict[str, str] = {
     "E": "Expired",
     "S": "Shifted/Change of Residence",
