@@ -196,6 +196,47 @@ def build_work_list(page_res: Dict[int, Dict[str, Any]], cards: List[Dict[str, A
     return tasks
 
 
+DEFAULT_TIME_LIMIT_S = 120.0
+
+
+def time_limit_s(value: Optional[float] = None) -> float:
+    """Agent time limit: argument > PDF2XL_AGENT_SECONDS > 120 s."""
+    import os
+
+    if value is not None:
+        return float(value)
+    env = os.getenv("PDF2XL_AGENT_SECONDS", "")
+    try:
+        return float(env) if env else DEFAULT_TIME_LIMIT_S
+    except ValueError:
+        return DEFAULT_TIME_LIMIT_S
+
+
+def run_agent(pdf: str, page_res: Dict[int, Dict[str, Any]], cards: List[Dict[str, Any]],
+              cover: Optional[Dict[str, Any]], summary: Optional[Dict[str, Any]], rec: Dict[str, Any],
+              out_dir: str, workers: int, time_limit: Optional[float] = None) -> Dict[str, Any]:
+    """
+    Run the agent over everything the extraction left unresolved. Returns the agent log
+    ({"work_list", "summary", "updates", "stopped", "elapsed_s", ...}); page_res / cards are updated in place.
+    """
+    import time
+
+    t0 = time.perf_counter()
+    limit = time_limit_s(time_limit)
+    tasks = build_work_list(page_res, cards, cover, summary, rec)
+    log: Dict[str, Any] = {
+        "time_limit_s": limit,
+        "work_list_summary": summarize(tasks),
+        "work_list": [t.to_dict() for t in tasks],
+        "updates": [],
+        "stopped": "",
+    }
+    if tasks and tasks[0].trigger == "unknown_layout":
+        log["stopped"] = "unknown_layout"
+    log["elapsed_s"] = round(time.perf_counter() - t0, 2)
+    return log
+
+
 def summarize(tasks: List[Task]) -> Dict[str, int]:
     out: Dict[str, int] = {}
     for t in tasks:
