@@ -420,12 +420,14 @@ def recover_counts(pdf: str, page_res: Dict[int, Dict[str, Any]], tasks: List[Ta
 # Up to MAX_ATTEMPTS methods per cell, in this order, by what went wrong. None of them was used by the
 # extraction (it read: native crop, Tesseract psm 6 x3 / whitelist / per word x3 and x4, RapidOCR line / per word
 # x1.3 and x1.0, gamma 2.0 darkening, one stamp-suppression setting).
+# ag_psm7 = one Tesseract call per crop in single-line mode (the extraction stacks all crops of a page into one
+# psm 6 call; stacked, Tesseract read a printed "513" as "913" on every variant, alone it reads "513").
 METHOD_PLANS: Dict[str, List[str]] = {
-    "engines_disagree": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
-    "blank_or_invalid": ["ag_wide", "ag_zoom2", "ag_light", "ag_contrast", "ag_pad"],
+    "engines_disagree": ["ag_pad", "ag_zoom2", "ag_psm7", "ag_contrast", "ag_light"],
+    "blank_or_invalid": ["ag_wide", "ag_zoom2", "ag_psm7", "ag_light", "ag_contrast"],
     "stamp_covers_text": ["ag_stamp_k13", "ag_stamp_k25", "ag_stamp_ns", "ag_stamp_angles", "ag_wide"],
-    "serial_missing_or_repeated": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
-    "duplicate_active_voter_id": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
+    "serial_missing_or_repeated": ["ag_psm7", "ag_pad", "ag_zoom2", "ag_contrast", "ag_thin"],
+    "duplicate_active_voter_id": ["ag_psm7", "ag_pad", "ag_zoom2", "ag_contrast", "ag_thin"],
 }
 # stamp-removal variants: oriented-opening length (px at Booth 23 scale), angle offsets, mask dilation, inpainting
 STAMP_VARIANTS: Dict[str, Dict[str, Any]] = {
@@ -527,6 +529,20 @@ def gender_tail_crop(det, lines: List[Dict[str, Any]]) -> list:
                 s, e = words[-1]
                 return [band[:, max(0, s - 2):e + 3]]
     return []
+
+
+def tess_single(img, scale: float = 3.0, whitelist: Optional[str] = None) -> str:
+    """One Tesseract call on one crop, single-line mode (not stacked with other crops)."""
+    import pytesseract
+    from PIL import Image
+
+    from src.engine import ocr as O
+
+    cfg = "--psm 7" + (f" -c tessedit_char_whitelist={whitelist}" if whitelist else "")
+    try:
+        return pytesseract.image_to_string(Image.fromarray(O.pad(O.clean_bg(O.upscale(img, scale)), 12)), config=cfg).strip()
+    except Exception:
+        return ""
 
 
 def _family(m: str) -> str:
@@ -791,7 +807,10 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
                           "tess", f"tess_{group[0][0][1]}_words")
             flat = [(c, cr) for c in cells for cr in c.crops]
             rr = rapid.rec(tv([cr for _, cr in flat]), xstretch=1.3)
-            tt = O.stack_tesseract(tv([cr for _, cr in flat]), scale=tscale, psm=6)
+            if _meth == "ag_psm7":
+                tt = [[{"text": tess_single(cr, tscale)}] for _, cr in flat]
+            else:
+                tt = O.stack_tesseract(tv([cr for _, cr in flat]), scale=tscale, psm=6)
             k = 0
             for c in cells:
                 n = len(c.crops)
@@ -812,12 +831,18 @@ def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: 
             flat = [v for vs in imgs for v in vs]
             stretch = xs[kind] if var != "ag_zoom2" else xs[kind] + 0.6
             rr = rapid.rec(flat, xstretch=stretch)
-            tt = O.stack_tesseract(flat, scale=tscale + (1.0 if kind in ("serial", "epic") else 0.0), psm=6, whitelist=wl[kind])
+            single = var == "ag_psm7"
+            if single:
+                tt = [tess_single(v, 3.0, wl[kind]) for v in flat]
+            else:
+                tt = O.stack_tesseract(flat, scale=tscale + (1.0 if kind in ("serial", "epic") else 0.0), psm=6, whitelist=wl[kind])
             k = 0
             for it, vs in zip(group, imgs):
                 n = len(vs)
                 rtxt = " ".join(t for t, _ in rr[k:k + n])
-                if kind in ("serial", "epic"):
+                if single:
+                    ttxt = " ".join(tt[k:k + n])
+                elif kind in ("serial", "epic"):
                     ttxt = " ".join(O.slot_text(tt[k + j])[0] for j in range(n))
                 else:
                     ttxt = " ".join(" ".join(ln["text"] for ln in tt[k + j]) for j in range(n))
