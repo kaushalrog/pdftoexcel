@@ -383,6 +383,456 @@ def recover_counts(pdf: str, page_res: Dict[int, Dict[str, Any]], tasks: List[Ta
             log["counts"].append(entry)
 
 
+# ------------------------------------------------------------------------------------------------------
+# Field re-reading (step 4) and stamped deleted cards (step 5)
+# ------------------------------------------------------------------------------------------------------
+
+# Up to MAX_ATTEMPTS methods per cell, in this order, by what went wrong. None of them was used by the
+# extraction (it read: native crop, Tesseract psm 6 x3 / whitelist / per word x3 and x4, RapidOCR line / per word
+# x1.3 and x1.0, gamma 2.0 darkening, one stamp-suppression setting).
+METHOD_PLANS: Dict[str, List[str]] = {
+    "engines_disagree": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
+    "blank_or_invalid": ["ag_wide", "ag_zoom2", "ag_light", "ag_contrast", "ag_pad"],
+    "stamp_covers_text": ["ag_stamp_k13", "ag_stamp_k25", "ag_stamp_ns", "ag_stamp_angles", "ag_wide"],
+    "serial_missing_or_repeated": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
+    "duplicate_active_voter_id": ["ag_pad", "ag_zoom2", "ag_contrast", "ag_thin", "ag_light"],
+}
+# stamp-removal variants: oriented-opening length (px at Booth 23 scale), angle offsets, mask dilation, inpainting
+STAMP_VARIANTS: Dict[str, Dict[str, Any]] = {
+    "ag_stamp_k13": {"length": 13, "offsets": (-3, 0, 3), "dilate": 2, "inpaint": "telea", "radius": 2},
+    "ag_stamp_k25": {"length": 25, "offsets": (-2, 0, 2), "dilate": 2, "inpaint": "telea", "radius": 2},
+    "ag_stamp_ns": {"length": 17, "offsets": (-2, 0, 2), "dilate": 3, "inpaint": "ns", "radius": 3},
+    "ag_stamp_angles": {"length": 15, "offsets": (-6, -3, 0, 3, 6), "dilate": 2, "inpaint": "telea", "radius": 2},
+}
+NAME_KINDS = ("name", "rel")
+ALL_METHODS = sorted({m for plan in METHOD_PLANS.values() for m in plan}, key=len, reverse=True)
+
+
+def stamp_variant(gray, name: str):
+    """A DELETED-stamp removal with different settings than the extraction's (17 px, +-2 deg, 2x2, Telea r2)."""
+    import cv2
+    import numpy as np
+
+    from src.engine import card_reader as CR
+    from src.engine import ocr as O
+
+    p = STAMP_VARIANTS[name]
+    ang = CR.stamp_angle(gray)
+    if ang is None:
+        return gray
+    inv = (gray < 200).astype(np.uint8) * 255
+    mask = np.zeros_like(inv)
+    k = max(7, O.px(p["length"])) | 1
+    for off in p["offsets"]:
+        for a in (ang + off, ang + 90 + off):
+            mask = cv2.bitwise_or(mask, cv2.morphologyEx(inv, cv2.MORPH_OPEN, CR._line_kernel(k, a)))
+    if not mask.any():
+        return gray
+    mask = cv2.dilate(mask, np.ones((p["dilate"], p["dilate"]), np.uint8))
+    flag = cv2.INPAINT_NS if p["inpaint"] == "ns" else cv2.INPAINT_TELEA
+    return cv2.inpaint(gray, mask, p["radius"], flag)
+
+
+def image_variant(img, method: str):
+    """Pixel-level variant of a crop; returns (image, tesseract upscale factor)."""
+    import cv2
+    import numpy as np
+
+    from src.engine import ocr as O
+
+    def zoom2(g):
+        up = cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4)
+        blur = cv2.GaussianBlur(up, (0, 0), 1.0)
+        return cv2.addWeighted(up, 1.6, blur, -0.6, 0)
+
+    if method == "ag_zoom2":
+        return zoom2(img), 2.0
+    if method == "ag_thin":   # 2x, then a 1 px max filter: thinner strokes separate touching letters
+        return cv2.dilate(zoom2(img), np.ones((2, 2), np.uint8)), 2.0
+    if method == "ag_contrast":
+        lo, hi = np.percentile(img, [2, 98])
+        if hi - lo < 10:
+            return img, 3.0
+        return np.clip((img.astype(np.float32) - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8), 3.0
+    if method == "ag_light":  # lighten (extraction only darkened with gamma 2.0)
+        return O.gamma(img, 0.6), 3.0
+    return img, 3.0
+
+
+def _family(m: str) -> str:
+    return "rapid" if m.startswith("rapid") else "tess"
+
+
+def decide(kind: str, new_reads: List[Tuple[str, str]], old_reads: List[Tuple[str, str]],
+           old_value: str = "", old_resolved: bool = False, name_value: Optional[str] = None) -> Tuple[Optional[str], str]:
+    """
+    Decision rules for one attempt:
+    - Tesseract and RapidOCR must produce the same valid value from THIS attempt's crop (two reads of one
+      engine are never enough); for names the letters agree across engines and spaces come from the image.
+    - No other valid value may have been read by both engines earlier (that would be a real conflict).
+    - A value the extraction had already confirmed (re-read because of a repeat) can only be confirmed, never replaced.
+    """
+    from src.engine import card_reader as CR
+
+    v = name_value if kind in NAME_KINDS else CR.consensus(kind, new_reads)
+    if not v:
+        return None, "Tesseract and RapidOCR do not agree"
+    if kind == "gender":
+        v = CR.gender_class(v) or v
+    if not CR.is_valid(kind, v):
+        return None, "agreed value fails validation"
+    fams: Dict[str, set] = {}
+    for m, x in old_reads:
+        x2 = CR.gender_class(x) if kind == "gender" else x
+        if CR.is_valid(kind, x2):
+            fams.setdefault(x2, set()).add(_family(m))
+    if any(x != v and len(f) >= 2 for x, f in fams.items()):
+        return None, "conflicts with an earlier value read by both engines"
+    if old_resolved and old_value and v != old_value:
+        return None, f"differs from the value the extraction confirmed"
+    return v, "Tesseract and RapidOCR agree"
+
+
+def _name_value(cell) -> Optional[str]:
+    """Letters from both engines, spacing checked against the image split of this attempt's crop."""
+    from src.engine import card_reader as CR
+
+    cell.single_ok = False
+    cell.forced = True
+    if not cell.settle():
+        return None
+    v = cell.value
+    sp = CR._space_positions(v)
+    for fam, img_text, amb in cell.img_reads:
+        if CR.merge_letters(v.replace(" ", ""), img_text.replace(" ", "").replace("|", "I")) is not None \
+                and (CR._space_positions(img_text) == sp or set(CR._space_positions(img_text)) ^ set(sp) <= set(amb)):
+            return v
+    return None
+
+
+def _save_crop(crop_dir: str, page: int, card: int, key: str, method: str, crops) -> str:
+    import cv2
+    import numpy as np
+
+    from pathlib import Path
+
+    if not crops:
+        return ""
+    w = max(c.shape[1] for c in crops)
+    img = np.vstack([np.pad(c, ((2, 2), (0, w - c.shape[1])), constant_values=255) for c in crops])
+    d = Path(crop_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"p{page:03d}_c{card:02d}_{key}_{method}.png"
+    cv2.imwrite(str(p), img)
+    return str(p)
+
+
+def reread_page_cells(pdf: str, job: Dict[str, Any], deadline: float, crop_dir: str) -> Dict[str, Any]:
+    """
+    Worker side: rebuild the page exactly as extraction read it, then re-read each listed cell with up to
+    MAX_ATTEMPTS new methods, both engines per attempt, stopping a cell as soon as both engines agree.
+    """
+    import re
+    import time
+
+    import cv2
+    import numpy as np
+
+    from src.engine import card_reader as CR
+    from src.engine import ocr as O
+    from src.engine.pages import deskew_gray, load_page_gray
+    from src.engine.worker import _STATE, _doc, init_worker
+
+    init_worker()
+    t_start = time.perf_counter()
+    reader, rapid = _STATE["reader"], _STATE["rapid"]
+    page = job["page"]
+    gray, _ = load_page_gray(_doc(pdf), page - 1)
+    gray, _ = deskew_gray(gray, job.get("skew", 0.0) or 0.0)
+    rot = job.get("rotation", 0)
+    if rot:
+        gray = cv2.rotate(gray, {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}[rot])
+    from PIL import Image
+
+    rgb = Image.fromarray(gray).convert("RGB")
+    O.set_scale(job["median_w"])
+
+    cards: Dict[int, Dict[str, Any]] = {}
+    for cj in job["cards"]:
+        m = re.match(r"P\d+_C\d+_R(\d+)_C(\d+)", cj["card_id"])
+        meta = {"bbox": tuple(cj["bbox"]), "page_num": page, "row_idx": int(m.group(1)) if m else 0,
+                "col_idx": int(m.group(2)) if m else 0, "card_id": cj["card_id"], "card_index": cj["card_index"]}
+        cc = reader.card_det.crop_card(rgb, meta)
+        det0 = np.array(cc.details_image.convert("L"))
+        base = CR.suppress_stamp(det0) if cj["stamped"] else det0
+        ser_raw = CR._strip_frame(np.array(cc.serial_image.convert("L")))
+        epi_raw = CR._strip_frame(np.array(cc.epic_image.convert("L")))
+        cards[cj["card_index"]] = {"job": cj, "det0": det0, "base": base, "ser_raw": ser_raw, "epi_raw": epi_raw,
+                                   "ser": CR._tight(ser_raw), "epi": CR._tight(epi_raw)}
+    # line geometry of the same image the extraction parsed (geometry only; these reads are not counted again)
+    idxs = list(cards)
+    for ci, lines in zip(idxs, O.stack_tesseract([cards[ci]["base"] for ci in idxs], scale=3.0, psm=6)):
+        cards[ci]["lines"] = lines
+        parsed = CR.parse_card_lines(reader.fx, lines)
+        cards[ci]["fields"], cards[ci]["rel_type"] = parsed["fields"], parsed["rel_type"]
+
+    recs = []
+    for ci, cd in cards.items():
+        for cell in cd["job"]["cells"]:
+            used = set(cell["used_methods"])
+            plan = [m for m in METHOD_PLANS[cell["trigger"]] if m not in used][:MAX_ATTEMPTS]
+            recs.append({"ci": ci, "cell": cell, "plan": plan, "attempts": [], "value": None, "crop": "", "method": ""})
+    rel_types: Dict[int, Dict[str, Any]] = {}
+
+    for att in range(MAX_ATTEMPTS):
+        batch = [r for r in recs if r["value"] is None and att < len(r["plan"])]
+        if not batch:
+            break
+        if time.time() > deadline:
+            for r in batch:
+                r["attempts"].append({"method": r["plan"][att], "result": "not tried: agent time limit"})
+            break
+        # stamp variants: clean the whole card, re-parse its lines (labels hidden by the stamp may now read)
+        stamp_keys = sorted({(r["ci"], r["plan"][att]) for r in batch if r["plan"][att] in STAMP_VARIANTS
+                             and r["cell"]["key"] not in ("serial", "epic")})
+        variant_det: Dict[Tuple[int, str], Any] = {}
+        variant_parse: Dict[Tuple[int, str], Tuple[List[Dict], Dict[str, Any], str]] = {}
+        if stamp_keys:
+            imgs = [stamp_variant(cards[ci]["det0"], m) for ci, m in stamp_keys]
+            for key, img, lines in zip(stamp_keys, imgs, O.stack_tesseract(imgs, scale=3.0, psm=6)):
+                variant_det[key] = img
+                p = CR.parse_card_lines(reader.fx, lines)
+                variant_parse[key] = (lines, p["fields"], p["rel_type"])
+
+        items = []   # (rec, method, kind, native crops, pixel-variant name)
+        for r in batch:
+            m, key, cd = r["plan"][att], r["cell"]["key"], cards[r["ci"]]
+            if key in ("serial", "epic"):
+                raw = cd["ser_raw"] if key == "serial" else cd["epi_raw"]
+                tight = cd["ser"] if key == "serial" else cd["epi"]
+                crop = O.pad(raw, 4) if m == "ag_pad" else tight
+                items.append((r, m, key, [crop], m))
+                continue
+            if m in STAMP_VARIANTS:
+                lines, fields, rtype = variant_parse[(r["ci"], m)]
+                det = variant_det[(r["ci"], m)]
+                crops = reader.field_crops(det, lines, fields, key)
+                if key == "rel" and rtype and not r["cell"].get("rel_type"):
+                    rel_types.setdefault(r["ci"], {"tess": rtype, "line": lines[fields["rel"]["parts"][0][0]] if "rel" in fields else None,
+                                                   "det": det, "method": m})
+                items.append((r, m, key, crops, "none"))
+            else:
+                pad_y = O.px(3) if m == "ag_pad" else 0
+                crops = reader.field_crops(cd["base"], cd["lines"], cd["fields"], key, pad_y=pad_y, wide=(m == "ag_wide"))
+                items.append((r, m, key, crops, m if m not in ("ag_pad", "ag_wide") else "none"))
+
+        # ---- both engines on every item of this attempt ------------------------------------------------
+        name_items = [it for it in items if it[2] in NAME_KINDS and it[3]]
+        other_items = [it for it in items if it[2] not in NAME_KINDS and it[3]]
+        for it in items:
+            if not it[3]:
+                it[0]["attempts"].append({"method": it[1], "result": "no crop (label not found in this variant)"})
+        fresh: Dict[int, Any] = {}
+        by_var: Dict[str, List[Any]] = {}
+        for it in name_items:
+            c = CR.CardCell(it[2])
+            c.crops = it[3]
+            fresh[id(it[0])] = c
+            by_var.setdefault((it[4], it[1]), []).append((it, c))
+        for (var, _meth), group in by_var.items():
+            cells = [c for _, c in group]
+            tv = lambda imgs, _v=var: [image_variant(i, _v)[0] for i in imgs]
+            tscale = image_variant(np.full((8, 8), 255, np.uint8), var)[1]
+            CR.read_words(cells, lambda c: c.crops, lambda imgs: [t for t, _ in rapid.rec(tv(imgs), xstretch=1.3)],
+                          "rapid", f"rapid_{group[0][0][1]}_words")
+            CR.read_words(cells, lambda c: c.crops,
+                          lambda imgs: [O.slot_text(ls)[0] for ls in O.stack_tesseract(tv(imgs), scale=tscale, psm=6, whitelist=CR.NAME_WL)],
+                          "tess", f"tess_{group[0][0][1]}_words")
+            flat = [(c, cr) for c in cells for cr in c.crops]
+            rr = rapid.rec(tv([cr for _, cr in flat]), xstretch=1.3)
+            tt = O.stack_tesseract(tv([cr for _, cr in flat]), scale=tscale, psm=6)
+            k = 0
+            for c in cells:
+                n = len(c.crops)
+                c.add(f"rapid_{group[0][0][1]}", " ".join(t for t, _ in rr[k:k + n]))
+                c.add(f"tess_{group[0][0][1]}", " ".join(" ".join(ln["text"] for ln in tt[k + j]) for j in range(n)))
+                k += n
+        wl = {"serial": CR.DIGITS, "epic": CR.EPIC_WL, "age": CR.DIGITS, "house": CR.HOUSE_WL, "gender": CR.GENDER_WL}
+        xs = {"serial": 1.3, "epic": 1.3, "age": 1.6, "house": 1.6, "gender": 1.3}
+        groups: Dict[Tuple[str, str], List[Any]] = {}
+        for it in other_items:
+            groups.setdefault((it[2], it[4]), []).append(it)
+        for (kind, var), group in groups.items():
+            imgs, tscale = [], 3.0
+            for it in group:
+                vimgs = [image_variant(cr, var)[0] for cr in it[3]]
+                tscale = image_variant(it[3][0], var)[1]
+                imgs.append(vimgs)
+            flat = [v for vs in imgs for v in vs]
+            stretch = xs[kind] if var != "ag_zoom2" else xs[kind] + 0.6
+            rr = rapid.rec(flat, xstretch=stretch)
+            tt = O.stack_tesseract(flat, scale=tscale + (1.0 if kind in ("serial", "epic") else 0.0), psm=6, whitelist=wl[kind])
+            k = 0
+            for it, vs in zip(group, imgs):
+                n = len(vs)
+                rtxt = " ".join(t for t, _ in rr[k:k + n])
+                if kind in ("serial", "epic"):
+                    ttxt = " ".join(O.slot_text(tt[k + j])[0] for j in range(n))
+                else:
+                    ttxt = " ".join(" ".join(ln["text"] for ln in tt[k + j]) for j in range(n))
+                k += n
+                if kind == "age":
+                    rtxt, ttxt = re.sub(r"[^0-9]", "", rtxt), re.sub(r"[^0-9]", "", ttxt)
+                elif kind == "house":
+                    rtxt, ttxt = rtxt.replace(" ", ""), ttxt.replace(" ", "")
+                fresh[id(it[0])] = [(f"rapid_{it[1]}", CR.norm_value(kind, rtxt)), (f"tess_{it[1]}", CR.norm_value(kind, ttxt))]
+
+        # ---- decide ------------------------------------------------------------------------------------
+        for it in items:
+            r, m, kind, crops, _ = it
+            if not crops:
+                continue
+            f = fresh[id(r)]
+            if kind in NAME_KINDS:
+                new_reads = list(f.reads)
+                name_v = _name_value(f)
+            else:
+                new_reads, name_v = f, None
+            old_reads = [tuple(x) for x in r["cell"]["reads"]]
+            v, why = decide(kind, new_reads, old_reads, r["cell"]["old_value"], r["cell"]["old_resolved"], name_v)
+            r["attempts"].append({"method": m, "reads": [list(x) for x in new_reads], "result": ("accepted" if v else "rejected") + ": " + why})
+            if v:
+                r["value"], r["method"] = v, m
+                r["crop"] = _save_crop(crop_dir, page, r["ci"], kind, m, crops)
+            elif att == len(r["plan"]) - 1 or att == MAX_ATTEMPTS - 1:
+                r["crop"] = _save_crop(crop_dir, page, r["ci"], kind, "last", crops)
+
+    # ---- relation label found only in a stamp variant: confirm it with RapidOCR on the same line -------
+    rel_out = []
+    if rel_types:
+        todo = [(ci, d) for ci, d in rel_types.items() if d["line"] is not None]
+        bands = []
+        for ci, d in todo:
+            ln, det = d["line"], d["det"]
+            y0, y1 = max(0, int(ln["y0"]) - 2), min(det.shape[0], int(np.ceil(ln["y1"])) + 3)
+            bands.append(det[y0:y1, :])
+        for (ci, d), (txt, _) in zip(todo, rapid.rec(bands, xstretch=1.0) if bands else []):
+            fz = CR._fuzzy_label(txt)
+            rkey = fz[0] if fz else ""
+            r_enum = CR.REL_KEY_TO_ENUM.get(rkey, "")
+            if not r_enum:
+                for rel_enum, rel_re in reader.fx._rel_patterns:
+                    if rel_re.match(txt.strip()):
+                        r_enum = rel_enum.value
+                        break
+            rel_out.append({"card_index": ci, "tess": d["tess"], "rapid": r_enum, "method": d["method"],
+                            "accepted": bool(r_enum) and r_enum == d["tess"]})
+
+    out = []
+    for r in recs:
+        out.append({"card_index": r["ci"], "key": r["cell"]["key"], "column": r["cell"]["column"],
+                    "trigger": r["cell"]["trigger"], "old_value": r["cell"]["old_value"], "new_value": r["value"],
+                    "method": r["method"], "crop": r["crop"], "attempts": r["attempts"]})
+    return {"page": page, "cells": out, "relation_types": rel_out, "seconds": round(time.perf_counter() - t_start, 2)}
+
+
+def recover_cells(pdf: str, page_res: Dict[int, Dict[str, Any]], tasks: List[Task], out_dir: str,
+                  workers: int, deadline: float, log: Dict[str, Any]) -> None:
+    """Main side: group cell tasks by page, run the pages in parallel, apply accepted values, log everything."""
+    import concurrent.futures as cf
+    import time
+    from pathlib import Path
+
+    from src.engine.card_reader import derive_row
+    from src.engine.worker import init_worker
+
+    cell_tasks = [t for t in tasks if t.scope == "cell" and t.column in COL_TO_CELL]
+    if not cell_tasks:
+        return
+    by_card = {(c["page"], c["card_index"]): c for p in page_res for c in page_res[p].get("cards", [])}
+    jobs: Dict[int, Dict[str, Any]] = {}
+    seen = set()
+    for t in cell_tasks:
+        card = by_card.get((t.page, t.card_index))
+        if card is None or is_human(card, t.column):
+            continue
+        key = COL_TO_CELL[t.column]
+        if (t.page, t.card_index, key) in seen:
+            continue
+        seen.add((t.page, t.card_index, key))
+        pr = page_res[t.page]
+        job = jobs.setdefault(t.page, {"page": t.page, "skew": pr.get("skew", 0.0), "rotation": pr.get("rotation", 0),
+                                       "median_w": float(sorted(c["bbox"][2] for c in pr["cards"])[len(pr["cards"]) // 2]),
+                                       "cards": []})
+        cj = next((x for x in job["cards"] if x["card_index"] == t.card_index), None)
+        if cj is None:
+            cj = {"card_index": t.card_index, "card_id": card["card_id"], "bbox": card["bbox"],
+                  "stamped": card["values"]["Status"] == "Deleted" or card.get("stamp_score", 0) >= 250, "cells": []}
+            job["cards"].append(cj)
+        cell = card["cells"][key]
+        cj["cells"].append({"key": key, "column": t.column, "trigger": t.trigger, "old_value": cell["value"],
+                            "old_resolved": bool(cell["resolved"]), "reads": cell["reads"],
+                            # methods already tried on this cell (read tags carry the method name, see run_log.json)
+                            "used_methods": sorted({am for am in ALL_METHODS for m, _ in cell["reads"] if am in m}),
+                            "rel_type": card.get("relation_type", "")})
+    if not jobs:
+        return
+    crop_dir = str(Path(out_dir) / "agent_crops")
+    results = []
+    n = min(max(1, workers), len(jobs))
+    # biggest pages first so the pool finishes together
+    order = sorted(jobs.values(), key=lambda j: -sum(len(c["cells"]) for c in j["cards"]))
+    if n == 1:
+        init_worker()
+        results = [reread_page_cells(pdf, j, deadline, crop_dir) for j in order]
+    else:
+        with cf.ProcessPoolExecutor(max_workers=n, initializer=init_worker) as ex:
+            futs = [ex.submit(reread_page_cells, pdf, j, deadline, crop_dir) for j in order]
+            for fut in cf.as_completed(futs):
+                try:
+                    results.append(fut.result())
+                except Exception as err:
+                    log.setdefault("errors", []).append(f"{type(err).__name__}: {err}"[:300])
+
+    task_of = {(t.page, t.card_index, COL_TO_CELL[t.column]): t for t in cell_tasks}
+    touched = set()
+    for res in results:
+        p = res["page"]
+        for rt in res["relation_types"]:
+            card = by_card[(p, rt["card_index"])]
+            log["relation_types"].append({"page": p, **rt})
+            if rt["accepted"] and not card.get("relation_type"):
+                card["relation_type"] = rt["tess"]
+                touched.add((p, rt["card_index"]))
+        for c in res["cells"]:
+            card = by_card[(p, c["card_index"])]
+            cell = card["cells"][c["key"]]
+            for a in c["attempts"]:
+                cell["reads"].extend([tuple(x) for x in a.get("reads", [])])
+            t = task_of.get((p, c["card_index"], c["key"]))
+            if t is not None:
+                t.attempts = c["attempts"]
+            entry = {"page": p, "card_index": c["card_index"], "card_id": card["card_id"],
+                     "serial": card["values"]["Serial No"], "column": c["column"], "trigger": c["trigger"],
+                     "old_value": c["old_value"], "new_value": c["new_value"], "method": c["method"],
+                     "crop": c["crop"], "attempts": len(c["attempts"])}
+            if c["new_value"] is not None and not cell["resolved"]:
+                cell.update(value=c["new_value"], resolved=True, reason="",
+                            how=f"agent: {c['method']} (Tesseract and RapidOCR agree)")
+                touched.add((p, c["card_index"]))
+                log["updates"].append(entry)
+            elif c["new_value"] is not None:
+                entry["note"] = "confirmed the extraction's value"
+                log["confirmed"].append(entry)
+            else:
+                entry["readings"] = [r for a in c["attempts"] for r in a.get("reads", [])]
+                log["unresolved"].append(entry)
+    for key in touched:
+        derive_row(by_card[key])
+    log["cell_pages"] = len(jobs)
+    log["cell_seconds_by_page"] = {r["page"]: r["seconds"] for r in results}
+
+
 def save_layout_samples(pdf: str, out_dir: str, max_pages: int = 4) -> List[str]:
     """Unknown layout: save small page images so a person can look before anything is extracted."""
     from pathlib import Path
@@ -427,6 +877,9 @@ def run_agent(pdf: str, page_res: Dict[int, Dict[str, Any]], cards: List[Dict[st
         "counts": [],
         "pages_replaced": [],
         "updates": [],
+        "confirmed": [],
+        "unresolved": [],
+        "relation_types": [],
         "stopped": "",
     }
     crops_dir = str(Path(out_dir) / "crops")
@@ -443,6 +896,8 @@ def run_agent(pdf: str, page_res: Dict[int, Dict[str, Any]], cards: List[Dict[st
             rec = reconcile(new_cards, cover_now, summary)
             tasks = [t for t in tasks if t.scope != "cell"] + \
                 [t for t in build_work_list(page_res, new_cards, cover_now, summary, rec) if t.scope == "cell"]
+        if time.time() < deadline:
+            recover_cells(pdf, page_res, tasks, out_dir, workers, deadline, log)
     if time.time() > deadline:
         log["stopped"] = log["stopped"] or "time_limit"
     log["work_list"] = [t.to_dict() for t in tasks]
