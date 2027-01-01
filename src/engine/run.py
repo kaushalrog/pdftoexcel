@@ -278,7 +278,7 @@ def run_single_pdf(pdf_path: Any, out_dir: Any, progress: Optional[ProgressFn] =
         "timings_s": {k: round(v, 1) for k, v in timings.items()},
         "worker_cpu_s": {k: round(v, 1) for k, v in sorted(cpu.items(), key=lambda kv: -kv[1])},
         "reopen_check": reopen,
-        "agent": {k: v for k, v in agent_log.items() if k not in ("work_list", "updates", "attempts")},
+        "agent": agent_summary(agent_log, cards),
     }
     log = {
         **summary_out,
