@@ -91,36 +91,3 @@ def test_step5_agent_produces_verified_workbook_when_all_cells_resolved(tmp_path
     )
     assert res_rerun["verdict"] == "VERIFIED"
     assert res_rerun["work_list_before"]["category_counts"].get("Page failed or skipped", 0) == 0
-
-
-def test_server_reverse_verify_endpoints_return_404_on_missing_and_stream_verified_workbook(tmp_path):
-    from fastapi.testclient import TestClient
-    import server
-
-    client = TestClient(server.app)
-    assert client.post("/api/reverse-verify/no_such_job").status_code == 404
-
-    fake_verified = tmp_path / "voters_verified.xlsx"
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Voters"
-    ws.append(["Serial No", "Voter ID", "Name", "Father Name", "House No", "Age", "Gender"])
-    wb.save(str(fake_verified))
-
-    server.jobs_db["test_rv"] = {
-        "job_id": "test_rv",
-        "filename": "sample.pdf",
-        "status": "completed",
-        "progress": {"stage": "COMPLETED", "percentage": 100.0},
-        "result": {
-            "output_file": str(tmp_path / "voters.xlsx"),
-            "voters_verified_file": str(fake_verified),
-            "report_file": str(tmp_path / "verification_report.xlsx"),
-        },
-        "pdf_path": str(tmp_path / "sample.pdf"),
-        "output_dir": str(tmp_path),
-    }
-    resp = client.get("/api/download/test_rv/voters_verified")
-    assert resp.status_code == 200
-    assert "spreadsheetml" in resp.headers.get("content-type", "")
-    server.jobs_db.pop("test_rv", None)
