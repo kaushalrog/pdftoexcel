@@ -840,6 +840,29 @@ class PageCardReader:
         beyond = ink_right > (x1 + 4)
         return band[:, : max(1, words[-1][1] + 3)], beyond, len(words)
 
+    def field_crops(self, det: np.ndarray, lines: List[Dict], fields: Dict[str, Any], kind: str,
+                    pad_y: int = 0, wide: bool = False) -> List[np.ndarray]:
+        """Value crops of one parsed field (one per wrapped line), same geometry rules as `read`."""
+        f = fields.get(kind)
+        if f is None:
+            return []
+        out = []
+        for li, c0, c1 in f["parts"]:
+            line = lines[li]
+            right_limit = None
+            if kind == "age" and "gender" in fields:
+                gli, gc0, _ = fields["gender"]["parts"][0]
+                if gli == li:
+                    lab = line["text"].lower().rfind("gender", 0, gc0)
+                    if lab >= 0:
+                        lx, _, _ = _char_range_to_x(line, lab, lab + 1)
+                        right_limit = (lx - 2) if lx is not None else None
+            crop, _, _ = self._value_crop(det, line, c0, c1, kind in ("name", "rel", "house", "gender"), right_limit,
+                                          pad_y=pad_y, wide=wide and kind != "age")
+            if crop is not None and crop.size:
+                out.append(crop)
+        return out
+
     # ---- main ------------------------------------------------------------------------------
     def read(self, page_rgb: Image.Image, cards_meta: List[Dict[str, Any]], page_no: int, page_type: str,
              crop_saver: Optional[Callable[[Dict[str, Any], Image.Image], str]] = None,
