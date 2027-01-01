@@ -31,7 +31,9 @@ async function scanInBrowser(pdf, mode, progress) {
     if (!count) return null;
     const pages = new Array(count);
     const lowMemory = (navigator.deviceMemory || 8) <= 4 || /iPhone|iPad|Android/.test(navigator.userAgent);
-    const pool = Math.min(count,lowMemory ? 1 : 3,Math.max(1,(navigator.hardwareConcurrency||3)-1));
+    const cores = navigator.hardwareConcurrency || 3;
+    const limit = lowMemory ? 1 : cores >= 8 && count >= 12 ? 4 : 3;
+    const pool = Math.min(count,limit,Math.max(1,cores-1));
     let next=0, done=0, rendering=Promise.resolve();
     async function lane() {
       let reader;

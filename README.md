@@ -76,7 +76,7 @@ python -m unittest discover -s tests -v
 
 The Docker build ships pinned MuPDF and Tesseract WebAssembly packages plus the English OCR data on the same origin. For a local checkout run `cd browser-ocr && npm install --ignore-scripts && sh install.sh /path/to/eng.traineddata` before starting the app. Without those assets the original server OCR remains available.
 
-On supported browsers the converter renders pages one at a time and runs up to three recognition workers. It sends word coordinates and text to the workbook API. Mixed documents and fallback conversions send the source PDF too. Device speed, first-use asset downloads and Render startup affect elapsed time. API clients uploading only a file continue to use server OCR. Do not upload sensitive records to an untrusted deployment.
+On supported browsers the converter renders pages one at a time and runs up to three recognition workers by default. For documents of at least 12 pages, desktops reporting eight or more logical CPUs can use four workers. Mobile devices and devices reporting at most 4 GB of memory use one worker. It sends word coordinates and text to the workbook API. Mixed documents and fallback conversions send the source PDF too. Device speed, first-use asset downloads and Render startup affect elapsed time. API clients uploading only a file continue to use server OCR. Do not upload sensitive records to an untrusted deployment.
 
 ### Automatic electoral-roll export
 
